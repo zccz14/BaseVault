@@ -5,11 +5,11 @@ import { EvmRpcClient } from './evm';
 import { HttpError, fail, requireApiKey } from './http';
 import { nowSeconds } from './ids';
 import { errorSummary, logError } from './log';
-import { RelayerDO } from './relayer-do';
 import {
   buildVoucherPayload,
   createWithdrawal,
   dispatchRelayerSweep,
+  dispatchRelayerTick,
   fetchRelayerStatus,
   getDepositSlotView,
   getReserveSnapshot,
@@ -21,8 +21,6 @@ import {
   syncDepositSlot,
 } from './vault';
 import { emitWebhook } from './webhook';
-
-export { RelayerDO };
 
 function safeWaitUntil(c: { executionCtx: { waitUntil(p: Promise<unknown>): void } }, promise: Promise<unknown>): void {
   try {
@@ -230,6 +228,11 @@ authed.post('/withdrawals/:id/refresh', async (c) => {
 authed.get('/relayer/status', async (c) => {
   const status = await fetchRelayerStatus(c.env);
   return c.json(status);
+});
+
+authed.post('/relayer/tick', async (c) => {
+  const result = await dispatchRelayerTick(c.env);
+  return c.json(result);
 });
 
 authed.post('/relayer/sweep', async (c) => {

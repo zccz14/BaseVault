@@ -70,7 +70,7 @@ Request body:
 ```
 
 - `rail`: `base-usdc` (default), `arb-usdc`, `op-usdc`, `polygon-usdc`, `eth-usdc`, `avax-usdc`
-- `mode`: `"relay"` (default — RelayerDO auto-broadcasts & sweeps if needed) or `"self"` (returns voucher JSON for user self-claim)
+- `mode`: `"relay"` (default — stateless D1 relayer attempts one non-blocking broadcast & sweeps if needed; poll `/refresh` to confirm) or `"self"` (returns voucher JSON for user self-claim)
 - Re-sending the same `id` with identical fields returns `200 OK` with `idempotent_replay: true` and the exact same voucher.
 - Re-sending the same `id` with different fields returns `409 idempotency_conflict`.
 
@@ -78,10 +78,12 @@ Request body:
 List recent withdrawals (`?limit=50`) or fetch a single withdrawal and its permanent `voucher` payload.
 
 ### `POST /api/v1/withdrawals/:id/refresh`
-Force-checks on-chain finality (or Circle Iris forwarding status for CCTP withdrawals) and wakes `RelayerDO` if pending.
+Pull-driven state machine step for one withdrawal: broadcasts if `pending`, checks on-chain receipt (or Circle Iris forwarding status for CCTP withdrawals) if `submitted`, and transitions to `confirmed` (emitting webhook if configured). Downstream withdrawal UIs or backends poll this every 3–5s until `confirmed`.
 
-### `GET /api/v1/relayer/status` / `POST /api/v1/relayer/sweep`
-Inspect the permissionless relayer's address, per-chain native gas balances, and stored nonces, or manually trigger `sweepBatch` for `{ "rail": "arb-usdc" }`.
+### `GET /api/v1/relayer/status` / `POST /api/v1/relayer/tick` / `POST /api/v1/relayer/sweep`
+- `GET /api/v1/relayer/status`: inspect the permissionless relayer address, per-chain native gas balances, and D1-stored nonces.
+- `POST /api/v1/relayer/tick`: batch-advance up to 10 in-flight `cctp_sweeps` and 10 active `relay` withdrawals on demand (no background Durable Object or Cron needed).
+- `POST /api/v1/relayer/sweep`: manually trigger `sweepBatch` for `{ "rail": "arb-usdc" }` (defaults to `base-usdc`).
 
 ---
 

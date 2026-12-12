@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from 'cf/config';
+import { bindings, defineConfig } from 'cf/config';
 
 export default defineConfig({
   worker: {
@@ -7,18 +7,12 @@ export default defineConfig({
     compatibilityDate: '2026-10-25',
     compatibilityFlags: ['nodejs_compat'],
 
-    // Single-origin deployment: embedded React Web Console + HTTP API on one Worker.
-    // Only /api/* hits the Worker; static assets are served directly from Cloudflare edge.
+    // Single-origin deployment: embedded React Web Console + HTTP API on one Worker + D1.
+    // Zero Durable Objects, zero Cron triggers: only /api/* hits the Worker, static assets
+    // are served directly from Cloudflare edge.
     assets: {
       runWorkerFirst: ['/api/*'],
       notFoundHandling: 'single-page-application',
-    },
-
-    // Permissionless EVM relayer: single-instance SQLite Durable Object serializing nonces,
-    // broadcasting signed withdrawal vouchers, atomically bundling sweepAndWithdraw when vault
-    // cash is low, and tracking receipts + CCTP v2 forwarding via alarms.
-    exports: {
-      RelayerDO: exports.durableObject({ storage: 'sqlite' }),
     },
 
     env: {
@@ -27,10 +21,6 @@ export default defineConfig({
         name: 'basevault',
       }),
       ASSETS: bindings.assets(),
-      RELAYER_DO: bindings.durableObject({
-        worker: 'basevault',
-        exportName: 'RelayerDO',
-      }),
 
       // Hub chain: Base mainnet (8453) or Base Sepolia testnet (84532)
       BASE_CHAIN_ID: bindings.text('8453'),

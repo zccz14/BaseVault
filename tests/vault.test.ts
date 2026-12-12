@@ -14,7 +14,6 @@ import {
   evmAddressFromPrivateKey,
   signEip1559Transaction,
 } from '../src/evm';
-import { RelayerDO } from '../src/relayer-do';
 import { signWebhookPayload } from '../src/webhook';
 
 const MIGRATIONS = fileURLToPath(new URL('../migrations', import.meta.url).href);
@@ -80,48 +79,6 @@ function makeD1(db: DatabaseSync): Env['DB'] {
   } as unknown as Env['DB'];
 }
 
-function makeRelayerNamespace(envRef: () => Env, irisFetcher?: typeof fetch): DurableObjectNamespace {
-  const storageMap = new Map<string, unknown>();
-  let alarmAt: number | null = null;
-  const fakeState = {
-    storage: {
-      async get<T>(key: string): Promise<T | undefined> {
-        return storageMap.get(key) as T | undefined;
-      },
-      async put(key: string, value: unknown): Promise<void> {
-        storageMap.set(key, value);
-      },
-      async delete(key: string): Promise<boolean> {
-        return storageMap.delete(key);
-      },
-      async getAlarm(): Promise<number | null> {
-        return alarmAt;
-      },
-      async setAlarm(at: number): Promise<void> {
-        alarmAt = at;
-      },
-    },
-  } as unknown as DurableObjectState;
-
-  let instance: RelayerDO | null = null;
-  return {
-    idFromName(name: string) {
-      return name as unknown as DurableObjectId;
-    },
-    get() {
-      if (!instance) {
-        instance = new RelayerDO(fakeState, envRef(), undefined, irisFetcher);
-      }
-      return {
-        fetch(input: RequestInfo | URL, init?: RequestInit) {
-          const req = input instanceof Request ? input : new Request(input, init);
-          return instance!.fetch(req);
-        },
-      };
-    },
-  } as unknown as DurableObjectNamespace;
-}
-
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -171,7 +128,7 @@ function deployContract(rpcUrl: string, artifactPath: string, args: string[] = [
   return parsed.deployedTo;
 }
 
-describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
+describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)', () => {
   const foundryAvailable = hasFoundry();
   let anvilProc: ChildProcess | null = null;
   let rpcUrl = '';
@@ -217,11 +174,8 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
   });
 
   function buildEnv(db: DatabaseSync, overrides: Partial<Env> = {}): Env {
-    let env!: Env;
-    const relayerNs = makeRelayerNamespace(() => env);
-    env = {
+    return {
       DB: makeD1(db),
-      RELAYER_DO: relayerNs,
       API_KEY,
       WITHDRAW_SIGNER_KEY: SIGNER_KEY,
       RELAYER_ETH_KEY: RELAYER_KEY,
@@ -239,7 +193,6 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
       AUTO_SWEEP_THRESHOLD_RAW: '50000000',
       ...overrides,
     };
-    return env;
   }
 
   function authedHeaders(): Record<string, string> {
@@ -272,7 +225,7 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
   });
 
   it.skipIf(!foundryAvailable)(
-    'runs full on-chain lifecycle: CREATE2 deposit -> watermark sync -> atomic sweepAndWithdraw -> self-claim -> idempotency -> reserve check',
+    'runs full on-chain lifecycle with stateless D1 lease relayer: deposit -> sync -> sweepAndWithdraw -> async lease poll -> self-claim -> reserve check',
     async () => {
       const db = new DatabaseSync(':memory:');
       migrate(db);
@@ -324,7 +277,7 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
       );
       expect(((await sync2.json()) as { total_observed_delta_raw: number }).total_observed_delta_raw).toBe(0);
 
-      // 4. Relay withdrawal of $6.00 while BaseVault balance is $0 -> RelayerDO atomically calls sweepAndWithdraw!
+      // 4. Relay withdrawal of $6.00 while BaseVault balance is $0 -> stateless relayer atomically calls sweepAndWithdraw!
       const w1Res = await app.request(
         'http://localhost/api/v1/withdrawals',
         {
@@ -351,7 +304,55 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
       expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_000_000n);
       expect(await rpc.getErc20Balance(mockUsdc, vaultAddress)).toBe(4_000_000n);
 
-      // 5. Idempotency: repeating the exact same `id` returns HTTP 200 and same voucher; mutating params returns 409
+      // Relayer status reads stored_next_nonce directly from D1 relayer_chains
+      const statusRes = await app.request('http://localhost/api/v1/relayer/status', { headers: authedHeaders() }, env);
+      expect(statusRes.status).toBe(200);
+      const statusJson = (await statusRes.json()) as {
+        enabled: boolean;
+        balances: Array<{ chain_id: number; stored_next_nonce: string | null }>;
+      };
+      expect(statusJson.enabled).toBe(true);
+      expect(statusJson.balances[0]?.stored_next_nonce).toBe('1');
+
+      // 5. Async pull-driven progression: simulate another Worker holding the per-chain lease -> returns pending non-blockingly,
+      //    then releasing the lease and polling POST /api/v1/relayer/tick advances & confirms cleanly!
+      const farFuture = Math.floor(Date.now() / 1000) + 600;
+      db.prepare('UPDATE relayer_chains SET lease_owner = ?, lease_until = ? WHERE chain_id = 31337').run(
+        'other-worker',
+        farFuture,
+      );
+      const wContended = await app.request(
+        'http://localhost/api/v1/withdrawals',
+        {
+          method: 'POST',
+          headers: authedHeaders(),
+          body: JSON.stringify({
+            id: 'wd-order-async',
+            rail: 'base-usdc',
+            mode: 'relay',
+            recipient: RECIPIENT_A,
+            amount_usdc_raw: 500_000,
+          }),
+        },
+        env,
+      );
+      expect(wContended.status).toBe(201);
+      expect(((await wContended.json()) as { withdrawal: { status: string } }).withdrawal.status).toBe('pending');
+
+      // Release lease -> caller polls /relayer/tick -> confirms
+      db.prepare('UPDATE relayer_chains SET lease_owner = NULL, lease_until = 0 WHERE chain_id = 31337').run();
+      const tickRes = await app.request(
+        'http://localhost/api/v1/relayer/tick',
+        { method: 'POST', headers: authedHeaders() },
+        env,
+      );
+      expect(tickRes.status).toBe(200);
+      const tickJson = (await tickRes.json()) as { withdrawals_processed: number; pending_withdrawals: number };
+      expect(tickJson.withdrawals_processed).toBe(1);
+      expect(tickJson.pending_withdrawals).toBe(0);
+      expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_500_000n);
+
+      // 6. Idempotency: repeating the exact same `id` returns HTTP 200 and same voucher; mutating params returns 409
       const w1Replay = await app.request(
         'http://localhost/api/v1/withdrawals',
         {
@@ -387,7 +388,7 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
       );
       expect(w1Conflict.status).toBe(409);
 
-      // 6. Self-claim escape hatch: issue $1.50 voucher, user claims directly on-chain with their own wallet
+      // 7. Self-claim escape hatch: issue $1.50 voucher, user claims directly on-chain with their own wallet
       const w2Res = await app.request(
         'http://localhost/api/v1/withdrawals',
         {
@@ -447,7 +448,7 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
       );
       expect(((await refreshRes.json()) as { withdrawal: { status: string } }).withdrawal.status).toBe('confirmed');
 
-      // 7. Public reserve check: $10 deposited - ($6 + $1.50) withdrawn = $2.50 exact on-chain balance (delta = 0)
+      // 8. Public reserve check: $10 deposited - ($6 + $0.50 + $1.50) withdrawn = $2.00 exact on-chain balance (delta = 0)
       const reserveRes = await app.request('http://localhost/api/v1/reserve', {}, env);
       expect(reserveRes.status).toBe(200);
       const reserveJson = (await reserveRes.json()) as {
@@ -459,9 +460,9 @@ describe('BaseVault end-to-end (SQLite D1 + HTTP API + Anvil)', () => {
         onchain: { vault_usdc_raw: string; total_onchain_usdc_raw: string; delta_vs_expected_raw: string };
       };
       expect(reserveJson.reserve.total_observed_deposits_raw).toBe(10_000_000);
-      expect(reserveJson.reserve.total_issued_withdrawals_raw).toBe(7_500_000);
-      expect(reserveJson.reserve.expected_onchain_usdc_raw).toBe(2_500_000);
-      expect(reserveJson.onchain.vault_usdc_raw).toBe('2500000');
+      expect(reserveJson.reserve.total_issued_withdrawals_raw).toBe(8_000_000);
+      expect(reserveJson.reserve.expected_onchain_usdc_raw).toBe(2_000_000);
+      expect(reserveJson.onchain.vault_usdc_raw).toBe('2000000');
       expect(reserveJson.onchain.delta_vs_expected_raw).toBe('0');
     },
   );

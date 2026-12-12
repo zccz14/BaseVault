@@ -6,13 +6,13 @@ English · [简体中文](./README.zh-CN.md)
 
 Extracted from production on [Norm](https://github.com/No-Trade-No-Life/norm) (`norm.ntnl.io`) into a standalone, app-agnostic open-source foundation.
 
-Deploy **3 minimal immutable contracts** + **1 Cloudflare Worker (D1 + SQLite Durable Object)** and give any new app (AI SaaS, exchange, prediction market, game, creator platform, API gateway) complete multi-chain native USDC rails in minutes:
+Deploy **3 minimal immutable contracts** + **1 stateless Cloudflare Worker + 1 D1 database (zero Durable Objects, zero Cron)** and give any new app (AI SaaS, exchange, prediction market, game, creator platform, API gateway) complete multi-chain native USDC rails in minutes:
 
 - **One Deposit Address Across All EVM Chains** — `BaseVaultDepositRouter` deploys deterministically via Nick's Factory (`CREATE2`) so every `slot_id` receives the **exact same keyless `0x...` address** on Base, Arbitrum, OP Mainnet, Polygon, Ethereum, and Avalanche. Exchange withdrawals work directly; adding new chains later never changes existing addresses.
 - **Zero Indexer / Zero Cron Polling** — Monotonic watermarks (`cumulative = totalDeposited[slot] + USDC.balanceOf(addr)`) let the Worker verify deposits in **one `eth_call` per chain**. No 24/7 block scanner, no txHash submission UX, no missed events.
 - **Unified Base Liquidity + 0 bps Cross-Chain Sweeps** — All funds converge into one immutable `BaseVault` on Base. Spoke chains (Arbitrum / OP / Polygon) sweep back to Base via **Circle CCTP v2 Standard Transfer (`maxFee = 0`)** — 100.000000% lands in `BaseVault` with zero bridge slippage and zero multi-chain liquidity fragmentation.
 - **Cross-Chain Withdrawals Without Destination Gas Ops** — `BaseVaultCctpRouter` burns from Base via **Circle CCTP v2 + Forwarding Service** to mint native USDC on Arbitrum, OP, Polygon, Ethereum, and Avalanche automatically.
-- **Permissionless Relayer + Permanent Escape Vouchers** — `RelayerDO` (Cloudflare SQLite Durable Object) serializes nonces, pays Base gas, and atomically bundles `sweepAndWithdraw` when vault cash is low. Every withdrawal also issues a **no-deadline EIP-712 voucher** users can self-claim directly on-chain at any time.
+- **Stateless D1 Relayer + Permanent Escape Vouchers (Zero DO, Zero Cron)** — Per-chain short lease locks & nonce tracking live directly in D1 (`relayer_chains`). `POST /api/v1/withdrawals` attempts one non-blocking broadcast (bundling `sweepAndWithdraw` when Base cash is low), and downstream callers advance finality via `POST /api/v1/withdrawals/:id/refresh` or `POST /api/v1/relayer/tick`. Every withdrawal also issues a **no-deadline EIP-712 voucher** for permissionless on-chain self-claim.
 - **Clean Boundary: Your Spend Ledger Stays in Your App** — BaseVault intentionally stores **no user balances, no business spend ledger, and no per-user withdrawal limits**. Debiting a user happens inside your app's own local DB transaction alongside your order/usage write — zero distributed transactions.
 - **Public Proof of Reserves + Embedded Web Console** — Ships with a single-origin React/Tailwind Web GUI exposing live on-chain reserve checks, deposit slot testing (with QR code), withdrawal & CCTP quoting console, and integration snippets.
 
@@ -21,12 +21,12 @@ Deploy **3 minimal immutable contracts** + **1 Cloudflare Worker (D1 + SQLite Du
 ## Architecture at a Glance
 
 ```text
-Your App (any language / any DB)                 BaseVault (1 Cloudflare Worker + D1 + RelayerDO)
+Your App (any language / any DB)                 BaseVault (1 Stateless Worker + D1, zero DO/Cron)
 ────────────────────────────────                 ────────────────────────────────────────────────
 • Owns user balances & spend ledger              • 3 minimal immutable Solidity contracts (~390 LOC)
 • Local DB tx: debit + write withdrawal_id  ───▶ • POST /api/v1/withdrawals (idempotent by `id`)
 • Local DB tx: advance deposit watermark   ◀─── • POST /api/v1/deposits/:slotId/sync (eth_call)
-• Optional: receive HMAC-SHA256 webhooks   ◀─── • RelayerDO: atomic sweepAndWithdraw + CCTP v2
+• Optional: receive HMAC-SHA256 webhooks   ◀─── • Pull-driven Relayer: sweepAndWithdraw + CCTP v2
 ```
 
 ### Three Orthogonal Contracts (`contracts/src/`)
@@ -50,13 +50,13 @@ Never use the same private key for signing withdrawals and paying gas. BaseVault
 | Wallet / Secret | On-Chain Role | Gas Needed | Risk Level & Operational Posture |
 | :--- | :--- | :---: | :--- |
 | **Cashier / Treasury Signer**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 voucher signer only (never submits transactions) | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls 100% of vault outflows and is **immutable** on-chain (rotating requires deploying a new `BaseVault`). Back up securely offline, keep strictly isolated, and never reuse for any other purpose. |
-| **Gas Sponsor Relayer**<br>`RELAYER_ETH_KEY` → `RelayerDO` | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain (optional): `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot mint vouchers or redirect recipients). If lost or leaked, worst-case loss is strictly capped at the small gas balance inside the wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
+| **Gas Sponsor Relayer**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain (optional): `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot mint vouchers or redirect recipients). If lost or leaked, worst-case loss is strictly capped at the small gas balance inside the wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
 
 > **Tip:** `pnpm bootstrap -- --generate-keys-only` generates both wallets locally into `.basevault-bootstrap.json` (gitignored, `0600`). You can also optionally pass a separate one-time `DEPLOYER_KEY` for deploying the 3 contracts (none of the contracts grant `msg.sender` any admin privilege, so reusing `RELAYER_ETH_KEY` to deploy is also safe).
 
 ### 2. Cloudflare Account + `cf` CLI + D1 Database
 
-- A [Cloudflare](https://dash.cloudflare.com/) account (Workers + D1 + SQLite Durable Objects).
+- A [Cloudflare](https://dash.cloudflare.com/) account (Workers + D1 — works even on the Free plan, no Durable Objects or Cron required).
 - Authenticate the official Cloudflare CLI (`cf`):
   ```bash
   pnpm exec cf auth login
@@ -92,7 +92,7 @@ pnpm check
 `pnpm check` runs:
 1. `forge test` — 19 Foundry tests covering all 3 contracts, low-`s` malleability, deterministic cross-chain `CREATE2`, atomic `sweepAndWithdraw`, and CCTP anti-griefing.
 2. `tsc --noEmit` — Worker + Web Console strict TypeScript checks.
-3. `vitest run` — unit tests + full on-chain E2E test spinning up a real local `anvil` node (`CREATE2 deposit → watermark sync → RelayerDO atomic sweepAndWithdraw → idempotency → self-claim escape → reserve conservation check`).
+3. `vitest run` — unit tests + full on-chain E2E test spinning up a real local `anvil` node (`CREATE2 deposit → watermark sync → D1-leased atomic sweepAndWithdraw + async pull-driven tick → idempotency → self-claim escape → reserve conservation check`).
 4. `cf build` — builds both the Cloudflare Worker bundle and the embedded Web Console via `@cloudflare/vite-plugin`.
 
 ### 2. One-Command Bootstrap (Testnet or Mainnet)
