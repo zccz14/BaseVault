@@ -18,6 +18,45 @@
 
 ---
 
+## 部署前需要准备什么
+
+在正式上线（或在 Base Sepolia 测试网演练）之前，请先准备好以下四项：
+
+### 1. 两把严格角色隔离的 EVM 钱包
+
+切勿把出金签名和代付 Gas 混在同一把私钥上。BaseVault 将两把钱包的权限与风险彻底隔离：
+
+| 钱包 / Secret | 职责 | 需要充 Gas 吗？ | 风险等级与保管要求 |
+| :--- | :--- | :---: | :--- |
+| **出纳签名钱包**<br>`WITHDRAW_SIGNER_KEY` → 合约不可变 `BaseVault.SIGNER` | 仅做链下 EIP-712 提现支票签名，**从不上链发交易** | **不需要（0 ETH）**<br>*不要往里面充任何资产* | **高风险** —— 掌握金库全部出金放款权限，且地址写死在不可升级合约中（更换必须重部署新 `BaseVault`）。务必离线冷备份、绝不与其他用途混用、绝不提交到 Git。 |
+| **Gas 赞助中继钱包**<br>`RELAYER_ETH_KEY` → `RelayerDO` | 无权限代发链上交易（`withdraw`、`sweepBatch`、`sweepAndWithdraw`、`receiveMessage`） | **只需少量 Gas**<br>Base 约 `$2–$5` ETH；<br>若启用多链充值，每条源链各放 `$1–$2` 原生 Gas 币 | **低风险** —— 在合约内**零特权**（无法签发支票，也无法篡改收款人）。即使丢失或泄露问题也不大：最大损失严格封顶于钱包内几美元 Gas 余额，且随时可用 `cf workers secrets update` 热换新钱包。 |
+
+> **说明**：执行 `pnpm bootstrap -- --generate-keys-only` 会在本地生成这两把私钥（存入 gitignored 的 `.basevault-bootstrap.json`，权限 `0600`）。部署 3 个合约时还可按需单独传入一次性 `DEPLOYER_KEY`；由于 3 个合约均无任何 `owner`/`admin` 特权，直接复用 `RELAYER_ETH_KEY` 广播部署交易同样安全。
+
+### 2. Cloudflare 账号 + `cf` CLI + D1 数据库
+
+- 一个 [Cloudflare](https://dash.cloudflare.com/) 账号（支持 Workers + D1 + SQLite Durable Objects）。
+- 使用新版官方 Cloudflare CLI（`cf`）登录：
+  ```bash
+  pnpm exec cf auth login
+  ```
+  *（如果走 GitHub Actions CI/CD 自动发布，则在仓库 Secrets 中配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`。）*
+- 创建 D1 数据库并记下返回的 UUID：
+  ```bash
+  pnpm exec cf d1 create --name basevault
+  ```
+
+### 3. 本地工具链
+
+- [Node.js 22+](https://nodejs.org/)（推荐 Node 24）、[pnpm](https://pnpm.io/)
+- [Foundry](https://book.getfoundry.sh/)（`forge`、`cast`、`anvil`）
+
+### 4. （可选）业务侧对接准备
+
+- 准备好业务后端存放 `API_KEY` 的位置；如需异步到账/提现确认回调，准备一个 HTTPS Webhook 接收地址（配置在 `cloudflare.config.ts` 的 `WEBHOOK_URL` 中，配合 `WEBHOOK_SECRET` 做 HMAC-SHA256 验签）。
+
+---
+
 ## 快速开始
 
 ```bash
@@ -25,15 +64,19 @@ git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault
 pnpm install
 
-# 运行完整本地校验（19 个 Foundry 合约测试 + TypeScript + 真 Anvil 端到端全链路测试 + 前端构建）
+# 1. 运行完整本地校验（19 个 Foundry 合约测试 + TypeScript + 真 Anvil 端到端全链路测试 + cf build）
 pnpm check
 
-# 生成角色隔离密钥（本地保存，不提交 Git）
+# 2. 在本地生成角色隔离密钥（存入 .basevault-bootstrap.json，不提交 Git）
 pnpm bootstrap -- --generate-keys-only
 
-# 一键部署到 Base Sepolia 测试网，或主网（Base + Arbitrum + OP + Polygon）
-pnpm bootstrap -- --network base-sepolia
-pnpm bootstrap -- --network mainnet
+# 3. 登录 Cloudflare 并创建 D1 数据库，再给 RELAYER_ETH_ADDRESS 充少量 Gas（出纳钱包保持 0 ETH 并离线冷备！）
+pnpm exec cf auth login
+pnpm exec cf d1 create --name basevault   # 记下返回的 UUID
+
+# 4. 一键部署到 Base Sepolia 测试网，或主网（Base + Arbitrum + OP + Polygon）
+pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>
+pnpm bootstrap -- --network mainnet --d1-id <YOUR_D1_UUID>
 ```
 
 ## 3 个接口完成业务系统对接（零分布式事务）
@@ -45,4 +88,4 @@ pnpm bootstrap -- --network mainnet
 完整文档：
 - [`docs/architecture.md`](docs/architecture.md) — 架构、信任边界（`WITHDRAW_SIGNER_KEY` 不可能三角显式说明）与三合约不变量
 - [`docs/api.md`](docs/api.md) — HTTP API、错误码与 HMAC-SHA256 Webhook 验签说明
-- [`docs/deploy.md`](docs/deploy.md) — 测试网 / 主网一键与手工部署、后续加链与 CI/CD 运维指南
+- [`docs/deploy.md`](docs/deploy.md) — 部署前准备清单、测试网 / 主网 `cf` CLI 一键与手工部署、后续加链与 CI/CD 运维指南

@@ -35,5 +35,5 @@ jobs:
             echo "CLOUDFLARE_API_TOKEN secret not set; skipping deploy."
             exit 0
           fi
-          pnpm db:migrate:remote
-          pnpm exec wrangler deploy
+          pnpm db:migrate
+          pnpm exec cf deploy --prebuilt --force

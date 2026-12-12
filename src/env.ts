@@ -16,7 +16,7 @@ export type Env = {
   ASSETS?: Fetcher;
   RELAYER_DO?: DurableObjectNamespace;
 
-  // Authentication & optional webhook secrets (set via `wrangler secret put`)
+  // Authentication & optional webhook secrets (set via `cf workers secrets update` or `cf deploy --secrets-file`)
   API_KEY?: string;
   WITHDRAW_SIGNER_KEY?: string;
   RELAYER_ETH_KEY?: string;
