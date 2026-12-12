@@ -1,8 +1,8 @@
--- BaseVault minimal on-chain settlement state (3 tables, zero business ledger).
+-- BaseVault minimal on-chain settlement state (5 light tables, zero business ledger, zero Durable Objects).
 -- Business apps keep user balances, spend ledgers, and order state inside their own local DB transactions.
 
 -- 1. Observed deposit slot watermarks per (slot_id, rail):
---    tracks unswept balances for RelayerDO batch sweeping and global on-chain reserve reconciliation.
+--    tracks unswept balances for batch sweeping and global on-chain reserve reconciliation.
 CREATE TABLE deposit_slots (
   slot_id                 TEXT NOT NULL,
   rail                    TEXT NOT NULL,
@@ -61,3 +61,20 @@ CREATE TABLE cctp_sweeps (
 );
 
 CREATE INDEX cctp_sweeps_status ON cctp_sweeps(status, created_at);
+
+-- 4. Per-chain relayer lease lock + monotonic nonce state in D1 (replaces Durable Object serialization).
+CREATE TABLE relayer_chains (
+  chain_id    INTEGER PRIMARY KEY,
+  next_nonce  TEXT,
+  lease_owner TEXT,
+  lease_until INTEGER NOT NULL DEFAULT 0,
+  updated_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- 5. Pending sweep slot bundles keyed by tx hash, cleared atomically once the tx confirms.
+CREATE TABLE relayer_swept_txs (
+  tx_hash         TEXT PRIMARY KEY,
+  rail            TEXT NOT NULL,
+  slot_hexes_json TEXT NOT NULL,
+  created_at      INTEGER NOT NULL
+) WITHOUT ROWID;

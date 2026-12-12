@@ -203,6 +203,34 @@ export function App() {
     }
   };
 
+  const hasActiveWithdrawals = useMemo(
+    () => withdrawals.some((w) => w.mode === 'relay' && (w.status === 'pending' || w.status === 'submitted') && w.cctp_forward_state !== 'FAILED'),
+    [withdrawals],
+  );
+
+  useEffect(() => {
+    if (tab !== 'withdrawals' || !apiKey || !hasActiveWithdrawals) return;
+    const timer = window.setInterval(async () => {
+      try {
+        await api.tickRelayer(apiKey);
+        await Promise.all([loadWithdrawals(), loadReserve()]);
+      } catch {
+        // retry on next poll
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [tab, apiKey, hasActiveWithdrawals, loadWithdrawals, loadReserve]);
+
+  const handleTickRelayer = async () => {
+    if (!apiKey) return;
+    try {
+      await api.tickRelayer(apiKey);
+      await Promise.all([loadWithdrawals(), loadReserve()]);
+    } catch (err) {
+      setWError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleRefreshWithdrawal = async (id: string) => {
     if (!apiKey) return;
     try {
@@ -584,7 +612,7 @@ export function App() {
                     onChange={(e) => setWMode(e.target.value as 'relay' | 'self')}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs"
                   >
-                    <option value="relay">relay (RelayerDO auto-send)</option>
+                    <option value="relay">relay (stateless D1 relayer)</option>
                     <option value="self">self (EIP-712 escape voucher)</option>
                   </select>
                 </label>
@@ -634,12 +662,20 @@ export function App() {
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-semibold">Recent Withdrawals</h3>
-                <button
-                  onClick={() => void loadWithdrawals()}
-                  className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2.5 py-1 text-xs hover:bg-zinc-800"
-                >
-                  <RefreshCw className="h-3 w-3" /> Reload
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => void handleTickRelayer()}
+                    className="inline-flex items-center gap-1 rounded border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs text-blue-200 hover:bg-blue-500/20"
+                  >
+                    <RefreshCw className="h-3 w-3" /> Advance Queue
+                  </button>
+                  <button
+                    onClick={() => void loadWithdrawals()}
+                    className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2.5 py-1 text-xs hover:bg-zinc-800"
+                  >
+                    <RefreshCw className="h-3 w-3" /> Reload
+                  </button>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">

@@ -190,7 +190,7 @@ if (!state.keys) {
 
 console.log(`  1. WITHDRAW_SIGNER_ADDRESS (Cashier / immutable SIGNER): ${state.keys.withdrawSignerAddress}`);
 console.log('     -> Needs 0 ETH (off-chain EIP-712 signing only). HIGH RISK: controls all vault outflows & immutable; back up offline!');
-console.log(`  2. RELAYER_ETH_ADDRESS     (Gas sponsor / RelayerDO):    ${state.keys.relayerEthAddress}`);
+console.log(`  2. RELAYER_ETH_ADDRESS     (Gas sponsor / Relayer):      ${state.keys.relayerEthAddress}`);
 console.log('     -> Zero contract privileges. LOW RISK: fund with ~$2-$5 gas only; hot-swappable anytime via `cf workers secrets update`.');
 console.log(`  3. APP API_KEY             (Bearer token for your app):  ${state.keys.apiKey}`);
 

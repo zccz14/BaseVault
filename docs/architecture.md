@@ -33,13 +33,13 @@ Therefore, starting on Base alone and deploying `BaseVaultDepositRouter` onto Ar
 
 When unswept USDC on a spoke chain (Arbitrum, OP, Polygon, etc.) exceeds `AUTO_SWEEP_THRESHOLD_RAW` (default `$50`) or Base vault liquidity runs low:
 
-1. `RelayerDO` calls `BaseVaultDepositRouter.sweepBatch(slots)` on the spoke chain.
+1. The stateless relayer (`POST /api/v1/deposits/:slotId/sync` background sweep or `POST /api/v1/relayer/sweep`) acquires the spoke chain D1 lease and calls `BaseVaultDepositRouter.sweepBatch(slots)`.
 2. `BaseVaultDepositRouter` collects all specified slots and invokes `TokenMessengerV2.depositForBurn` with `minFinalityThreshold = 2000` (Standard Transfer) and `maxFee = 0` (**0 bps Circle protocol fee**), targeting `BASE_VAULT` on Base (CCTP domain `6`).
-3. `RelayerDO` records the batch in `cctp_sweeps`, polls Circle Iris v2 via Durable Object `alarm()` until the attestation is ready, and calls `MessageTransmitterV2.receiveMessage` on Base to mint 100.000000% of the burned USDC straight into `BaseVault`.
+3. The relayer records the batch in `cctp_sweeps`. Subsequent calls to `POST /api/v1/relayer/tick` check Circle Iris v2 and, once the attestation is ready, acquire the Base D1 lease and call `MessageTransmitterV2.receiveMessage` on Base to mint 100.000000% of the burned USDC straight into `BaseVault` (zero Durable Objects, zero idle Cron).
 
 ## 4. Base → Any EVM Chain Withdrawals (CCTP v2 + Forwarding)
 
 1. `POST /api/v1/withdrawals` queries Circle Iris `/v2/burn/USDC/fees/6/{destDomain}?forward=true` for Fast Transfer + Forwarding Service fees (0% markup).
 2. `withdrawId` commits to `(TAG, salt, destinationDomain, mintRecipient, amount, maxFee, minFinalityThreshold, keccak256(hookData))`, and the `BaseVault` voucher recipient is pinned to `BaseVaultCctpRouter`.
-3. `RelayerDO` broadcasts `withdrawViaCctp` (or `sweepAndWithdrawViaCctp` if Base vault cash is below the withdrawal amount).
+3. The stateless relayer acquires the Base D1 lease (`relayer_chains`) and broadcasts `withdrawViaCctp` (or `sweepAndWithdrawViaCctp` if Base vault cash is below the withdrawal amount) non-blockingly; callers poll `POST /api/v1/withdrawals/:id/refresh` (or `POST /api/v1/relayer/tick`) until confirmed.
 4. Circle Forwarding Service automatically mints native USDC on the destination chain — no destination gas wallets to manage. If Forwarding ever fails, `destinationCaller = bytes32(0)` ensures anyone can claim permissionlessly using the Circle Iris attestation.

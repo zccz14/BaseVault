@@ -14,7 +14,6 @@ import { checksumAddress, isValidBytes32, isValidEvmAddress } from './evm';
 export type Env = {
   DB: D1Database;
   ASSETS?: Fetcher;
-  RELAYER_DO?: DurableObjectNamespace;
 
   // Authentication & optional webhook secrets (set via `cf workers secrets update` or `cf deploy --secrets-file`)
   API_KEY?: string;
@@ -219,7 +218,7 @@ export function vaultConfig(env: Env): VaultConfig {
 
   const enabled = vaultAddress !== null && depositRouterAddress !== null;
   const withdrawSigningEnabled = enabled && Boolean(env.WITHDRAW_SIGNER_KEY?.trim());
-  const relayEnabled = withdrawSigningEnabled && Boolean(env.RELAYER_ETH_KEY?.trim()) && Boolean(env.RELAYER_DO);
+  const relayEnabled = withdrawSigningEnabled && Boolean(env.RELAYER_ETH_KEY?.trim());
   const cctpEnabled = enabled && cctpRouterAddress !== null;
 
   return {

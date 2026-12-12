@@ -9,13 +9,13 @@ BaseVault strictly separates **withdrawal signing authority** from **on-chain ga
 | Wallet / Worker Secret | On-Chain Role | Gas Required | Risk Profile & Handling |
 | :--- | :--- | :---: | :--- |
 | **Cashier / Signer Wallet**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 withdrawal voucher signing only; never submits transactions | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls all vault outflows and **cannot be rotated** without deploying a new `BaseVault`. Generate locally/offline, store a cold backup securely, never commit to Git, and never reuse for any other purpose. |
-| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → `RelayerDO` | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~0.002–0.005 ETH` (`~$2–$5`)<br>Each enabled spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter withdrawal recipients/amounts). Even if lost or leaked, worst-case impact is capped at the tiny gas balance inside this wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
+| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~0.002–0.005 ETH` (`~$2–$5`)<br>Each enabled spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter withdrawal recipients/amounts). Even if lost or leaked, worst-case impact is capped at the tiny gas balance inside this wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
 
 - **Optional Contract Deployer Wallet (`DEPLOYER_KEY`)**: Only used once to broadcast the 3 contract deployments. Because none of the 3 contracts assign `msg.sender` any owner/admin privilege, omitting `DEPLOYER_KEY` simply uses `RELAYER_ETH_KEY` safely.
 
 ### B. Cloudflare Account, `cf` CLI & D1 Database
 
-- A [Cloudflare](https://dash.cloudflare.com/) account with Workers, D1, and SQLite Durable Objects enabled.
+- A [Cloudflare](https://dash.cloudflare.com/) account with Workers and D1 enabled (zero Durable Objects or Cron required).
 - Authenticate locally with the official Cloudflare CLI (`cf`):
   ```bash
   pnpm exec cf auth login

@@ -163,6 +163,12 @@ export const api = {
       relayer_address: string | null;
       balances: Array<{ rail: string; chain_id: number; native_balance_wei: string | null; stored_next_nonce: string | null }>;
     }>('/api/v1/relayer/status', {}, apiKey),
+  tickRelayer: (apiKey: string) =>
+    request<{ withdrawals_processed: number; sweeps_processed: number; pending_withdrawals: number; pending_sweeps: number }>(
+      '/api/v1/relayer/tick',
+      { method: 'POST' },
+      apiKey,
+    ),
   triggerSweep: (rail: string | undefined, apiKey: string) =>
     request<{ swept_count: number; tx_hash: string | null }>(
       '/api/v1/relayer/sweep',

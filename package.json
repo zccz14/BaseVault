@@ -2,7 +2,7 @@
   "name": "basevault",
   "version": "0.1.0",
   "private": true,
-  "description": "One-command serverless USDC deposit & withdrawal infrastructure for new apps — immutable Base vault, unified single-address multi-chain EVM deposits, CCTP v2 cross-chain settlement, and permissionless relayer DO.",
+  "description": "One-command serverless USDC deposit & withdrawal infrastructure for new apps — immutable Base vault, unified single-address multi-chain EVM deposits, CCTP v2 cross-chain settlement, and stateless D1-backed relayer (zero Durable Objects, zero Cron).",
   "type": "module",
   "license": "MIT",
   "packageManager": "pnpm@11.22.0",

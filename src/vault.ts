@@ -3,7 +3,7 @@
  *   1. Deposit address derivation: offline CREATE2 slot -> unified EVM 0x address.
  *   2. Monotonic deposit watermark sync: parallel eth_call across enabled EVM chains.
  *   3. Idempotent withdrawal execution: keyed by caller `id`, permanent EIP-712 voucher,
- *      permissionless RelayerDO broadcast (with atomic sweepAndWithdraw) or self-claim escape hatch.
+ *      stateless D1-backed relayer broadcast (with atomic sweepAndWithdraw) or self-claim escape hatch.
  */
 import {
   BASE_USDC_RAIL,
@@ -27,6 +27,7 @@ import {
 } from './evm';
 import { fail } from './http';
 import { nowSeconds } from './ids';
+import { getRelayerStatus, processWithdrawal, sweepUnswept, tickRelayer } from './relayer';
 import { logError } from './log';
 
 export { BASE_USDC_RAIL };
@@ -554,53 +555,23 @@ export async function quoteCctpWithdrawal(
 export async function dispatchRelayerSubmit(
   env: Env,
   id: string,
-): Promise<{ status: WithdrawalStatus; tx_hash: string | null; last_error: string | null } | null> {
-  if (!env.RELAYER_DO) return null;
-  const cfg = vaultConfig(env);
-  try {
-    const stub = env.RELAYER_DO.get(env.RELAYER_DO.idFromName(`base-${cfg.chainId.toString()}`));
-    const res = await stub.fetch('https://relayer.internal/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as { status: WithdrawalStatus; tx_hash: string | null; last_error: string | null };
-  } catch (error) {
-    logError('relayer_dispatch_failed', error, { id });
-    return null;
-  }
+): Promise<{ status: WithdrawalStatus; tx_hash: string | null; last_error: string | null }> {
+  return processWithdrawal(env, id);
 }
 
 export async function dispatchRelayerSweep(
   env: Env,
   rail?: string,
 ): Promise<{ swept_count: number; tx_hash: string | null }> {
-  if (!env.RELAYER_DO) return { swept_count: 0, tx_hash: null };
-  const cfg = vaultConfig(env);
-  try {
-    const stub = env.RELAYER_DO.get(env.RELAYER_DO.idFromName(`base-${cfg.chainId.toString()}`));
-    const res = await stub.fetch('https://relayer.internal/sweep', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(rail ? { rail } : {}),
-    });
-    if (!res.ok) return { swept_count: 0, tx_hash: null };
-    return (await res.json()) as { swept_count: number; tx_hash: string | null };
-  } catch (error) {
-    logError('relayer_sweep_dispatch_failed', error, rail ? { rail } : undefined);
-    return { swept_count: 0, tx_hash: null };
-  }
+  return sweepUnswept(env, rail);
+}
+
+export async function dispatchRelayerTick(env: Env) {
+  return tickRelayer(env);
 }
 
 export async function fetchRelayerStatus(env: Env): Promise<Record<string, unknown>> {
-  if (!env.RELAYER_DO) {
-    return { enabled: false, relayer_address: null, balances: [] };
-  }
-  const cfg = vaultConfig(env);
-  const stub = env.RELAYER_DO.get(env.RELAYER_DO.idFromName(`base-${cfg.chainId.toString()}`));
-  const res = await stub.fetch('https://relayer.internal/status', { method: 'GET' });
-  return (await res.json()) as Record<string, unknown>;
+  return getRelayerStatus(env);
 }
 
 /**
