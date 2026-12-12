@@ -1,59 +1,120 @@
 # BaseVault
 
-English · [简体中文](./README.zh-CN.md)
+English · [简体中文](./README.zh-CN.md) · [AI Agent Guide (`AGENTS.md`)](./AGENTS.md)
 
-**One-command serverless USDC deposit & withdrawal infrastructure for new apps.**
+**Launch a 0% platform-fee USDC payment rail for your startup app in minutes — deployed by you or your AI Agent.**
 
-Extracted from production on [Norm](https://github.com/No-Trade-No-Life/norm) (`norm.ntnl.io`) into a standalone, app-agnostic open-source foundation: **3 minimal immutable Solidity contracts** + **1 stateless Cloudflare Worker + 1 D1 database** (zero Durable Objects, zero Cron, zero indexer).
+**BaseVault** is open-source, self-hosted USDC deposit and withdrawal infrastructure extracted from production on [Norm](https://github.com/No-Trade-No-Life/norm) (`norm.ntnl.io`). It gives any startup app brand global USD-denominated payments using **USDC** (Circle's 1:1 USD-backed stablecoin) settled on **Base** (Coinbase's low-cost Ethereum Layer-2), powered by **3 minimal non-upgradeable Solidity contracts**, **1 stateless Cloudflare Worker**, and **1 Cloudflare D1 SQLite database**.
 
 ---
 
-## One-Command Deploy (`pnpm up`)
+## Why Startup Apps Choose BaseVault (Learn)
 
-Prepare **2 separate EVM wallets** (just private keys — nothing else to configure):
+Traditional card and payment gateways charge **2.9% + $0.30** per transaction, require multi-week merchant underwriting, restrict countries, and hold rolling reserves. BaseVault replaces middleman rent with open-source infrastructure you own and run on your own Cloudflare account:
 
-1. **`WITHDRAW_SIGNER_KEY`** (Cashier wallet) — **0 ETH needed**, signs withdrawals off-chain. *Rotatable zero-downtime anytime via `pnpm rotate-signer`; optionally pair with cold `AUTHORITY_ADDRESS` + `COLD_TREASURY_ADDRESS` / `HOT_FLOAT_MAX_RAW` to cap hot-pool blast radius.*
-2. **`RELAYER_ETH_KEY`** (Gas sponsor wallet) — **zero contract privileges**, fund with `~$3` ETH on Base (plus `~$1–$2` native gas on Arbitrum / OP / Polygon if enabling multi-chain deposits). *Low risk, hot-swappable anytime.*
+| Dimension | Traditional Card / Payment Gateways | **BaseVault (Self-Hosted USDC Rail)** |
+| :--- | :--- | :--- |
+| **Platform / Merchant Fee** | `2.9% + $0.30` (higher for cross-border) | **`0%` platform fee** (only pennies of L2 gas) |
+| **Cross-Chain Consolidation Fee** | N/A | **`0 bps`** via Circle CCTP v2 Standard Transfer |
+| **Onboarding & Freeze Risk** | Merchant KYC, country bans, sudden reserve holds | **Permissionless & self-hosted** — your contracts, your keys |
+| **Settlement Speed & Chargebacks** | 2–7 business days, chargeback disputes | **Seconds on Base**, final on-chain settlement |
+| **Infrastructure Cost** | Fixed SaaS fees + revenue share | **Cloudflare Workers + D1** (starts on free tier, scales to pennies) |
+| **Integration Effort** | Complex webhooks, SDK lock-in, reconciliation | **3 HTTP endpoints** — or hand `AGENTS.md` to your AI Agent |
 
-Then run **one command** (requires [Node.js 22+](https://nodejs.org/), [pnpm](https://pnpm.io/), [Foundry](https://book.getfoundry.sh/), and a [Cloudflare](https://dash.cloudflare.com/) account):
+```mermaid
+flowchart LR
+  User["App User<br/>(Exchange / Wallet on Base, Arb, OP, Polygon, Eth, Avax)"]
+  Addr["Single Keyless 0x Deposit Address<br/>(Deterministic CREATE2 via BaseVaultDepositRouter)"]
+  Vault["BaseVault on Base<br/>(Hot Float + Optional Cold Treasury Cap)"]
+  App["Your Startup App + Local DB<br/>(Balances & Spend Ledger Stay Local)"]
+  BV["BaseVault Worker + D1<br/>(3 HTTP Endpoints)"]
+
+  User -- "Send USDC on any supported EVM chain" --> Addr
+  Addr -- "0 bps CCTP v2 Standard / Direct Sweep" --> Vault
+  App -- "1. GET /deposits/:slotId<br/>2. POST /deposits/:slotId/sync<br/>3. POST /withdrawals" --> BV
+  BV -- "Monotonic watermarks & EIP-712 payouts" --> Vault
+  Vault -- "Direct Base USDC or CCTP v2 Forwarding" --> User
+```
+
+---
+
+## Built for Speed, Control & AI-Agent Teams (Feel)
+
+Every design choice in BaseVault maps directly to a concrete operational outcome for a lean startup team:
+
+- **One Deposit Address Across 6 EVM Chains (`CREATE2`)**
+  `BaseVaultDepositRouter` deploys to the exact same address on Base, Arbitrum, OP Mainnet, Polygon, Ethereum, and Avalanche using deterministic deployment (`CREATE2`). Every user gets one permanent keyless `0x...` address across all chains, so users withdrawing USDC from Coinbase, Binance, or any wallet never lose funds by picking the wrong supported network.
+- **0 bps Liquidity Consolidation (`CCTP v2`)**
+  Incoming USDC on spoke chains sweeps back to `BaseVault` on Base via Circle's Cross-Chain Transfer Protocol (**CCTP v2**) Standard Transfer at `maxFee = 0` (`0%` Circle protocol fee). Outgoing cross-chain withdrawals use CCTP v2 Forwarding Service at pass-through Circle fees (`0%` BaseVault markup) with no destination gas wallets to maintain.
+- **3 HTTP Endpoints, Local-Database Accounting**
+  BaseVault tracks only deterministic addresses, monotonic deposit watermarks (`totalDeposited + currentBalance`), and idempotent withdrawals keyed by your app's `withdrawal_id`. Your app keeps user balances and spend ledgers inside its own local database transaction — eliminating cross-service distributed transactions.
+- **Safe to Operate Alongside AI Agents**
+  - **2 Role-Separated Wallets**: `WITHDRAW_SIGNER_KEY` needs **0 ETH** and signs off-chain **EIP-712** withdrawal vouchers; `RELAYER_ETH_KEY` holds **zero contract privileges** and only pays small gas fees (hot-swappable anytime).
+  - **Zero-Downtime Key Rotation (`pnpm rotate-signer`)**: If your hot signer key is ever exposed to an AI chat, terminal log, or CI run, rotate `BaseVault.signer` in one gasless transaction without changing a single user deposit address or redeploying any contract.
+  - **Cold Authority & Automatic Hot/Cold Float Cap**: Optionally supply a public hardware-wallet or Safe address for `AUTHORITY_ADDRESS` (rotation-only control) and `COLD_TREASURY_ADDRESS` with `HOT_FLOAT_MAX_RAW` / `HOT_FLOAT_TARGET_RAW`. Whenever Base hot exposure exceeds your cap, surplus USDC automatically drains into cold storage — putting a hard dollar ceiling on hot-wallet risk while never placing a cold private key on any server.
+- **Verifiable Trust for Your Brand**
+  Every withdrawal produces a permanent, no-deadline **EIP-712 escape voucher** that users can submit directly on-chain if your backend is ever offline. The built-in React Web Console publishes a live public **Proof of Reserves** page (`/api/v1/reserve`) reconciling on-chain hot + cold USDC against observed deposits minus user withdrawals.
+
+---
+
+## Start in Minutes (Do)
+
+### Option A — Hand It to Your AI Agent (Recommended)
+
+Already building with **Claude Code, Cursor, Codex, Cybion, or OpenCode**? Paste this prompt into your Agent session — BaseVault ships with [`AGENTS.md`](./AGENTS.md) so your Agent can configure, test, and integrate all 3 endpoints on the first try:
+
+```text
+Clone https://github.com/zccz14/BaseVault and read AGENTS.md.
+1. Run `pnpm check` to verify contracts, TypeScript, real-Anvil E2E tests, and `cf build`.
+2. Add BaseVault USDC deposits and withdrawals to our app using the 3 HTTP endpoints
+   (/api/v1/deposits/:slotId, /api/v1/deposits/:slotId/sync, /api/v1/withdrawals + /refresh)
+   and keep user balances + deposit watermarks inside our existing local DB transactions.
+3. Prepare `.env` from `.env.example` (do NOT ask for or store cold-wallet private keys;
+   leave AUTHORITY_ADDRESS and COLD_TREASURY_ADDRESS as public 0x addresses only)
+   so I can run `pnpm up -- --testnet` first and then `pnpm up` for mainnet.
+```
+
+### Option B — Deploy Yourself in One Command (`pnpm up`)
+
+Prepare **2 separate EVM wallets** (just private keys — nothing else to configure upfront):
+
+1. **`WITHDRAW_SIGNER_KEY`** (Cashier wallet) — **0 ETH needed**, signs withdrawals off-chain. Rotatable anytime via `pnpm rotate-signer`; optionally harden with public cold `AUTHORITY_ADDRESS` and `COLD_TREASURY_ADDRESS` / `HOT_FLOAT_MAX_RAW`.
+2. **`RELAYER_ETH_KEY`** (Gas sponsor wallet) — **zero contract privileges**, fund with `~$3` ETH on Base (plus `~$1–$2` native gas on Arbitrum / OP / Polygon if enabling multi-chain deposits). Hot-swappable anytime.
+
+Requires [Node.js 22+](https://nodejs.org/), [pnpm](https://pnpm.io/), [Foundry](https://book.getfoundry.sh/), and a [Cloudflare](https://dash.cloudflare.com/) account:
 
 ```bash
 git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault && pnpm install
 
-# Option A: pass the 2 keys inline (or put them in .env — see .env.example)
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+# Base Sepolia testnet dry-run (recommended first check):
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
 
-# Start Base-only first? Add Arbitrum / OP / Polygon later with zero address changes:
+# Base mainnet only (add Arbitrum / OP / Polygon later with zero deposit address changes):
 WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
 
-# Base Sepolia testnet dry-run:
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+# Full mainnet (Base + Arbitrum + OP Mainnet + Polygon):
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
 ```
 
-`pnpm up` handles **everything automatically in one resumable run** — no manual `cf d1 create`, no UUID copy-pasting, no separate secret commands:
-1. Checks Cloudflare login (auto-opens `cf auth login` if needed).
-2. Pre-flight checks native gas balances on every target chain before spending any gas.
-3. Deploys (or safely resumes) all 3 immutable contracts via Foundry (`BaseVault`, deterministic cross-chain `BaseVaultDepositRouter`, `BaseVaultCctpRouter`).
-4. Auto-finds or creates the Cloudflare D1 database, patches `cloudflare.config.ts`, runs migrations, builds (`cf build`), and deploys the Worker + all secrets atomically (`cf deploy`).
-5. Prints your live `API_KEY` and contract addresses at the end.
+`pnpm up` completes everything in one resumable run: checks Cloudflare authentication (`cf auth login`), verifies gas balances before spending, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, applies D1 migrations, builds (`cf build`), deploys the Worker + secrets atomically (`cf deploy`), and prints your live `API_KEY` and contract addresses.
 
 ---
 
-## Integrating Your App (3 HTTP Calls, Zero Distributed Transactions)
+## Integrate in 3 HTTP Calls
 
-BaseVault stores **no user balances and no business spend ledger** — your app keeps its ledger inside its own local DB transaction (`Authorization: Bearer <API_KEY>`, amounts in raw **6-decimal USDC** where `1_000_000 = $1.00`):
+All endpoints use `Authorization: Bearer <API_KEY>` and integer **6-decimal raw USDC** (`1_000_000 = $1.00`):
 
 ```bash
-# 1. Give every user one unified EVM deposit address (identical across Base / Arbitrum / OP / Polygon / Eth / Avax)
+# 1. Derive a user's unified EVM deposit address (identical across all enabled EVM chains)
 curl -H "Authorization: Bearer $API_KEY" \
   https://your-basevault.workers.dev/api/v1/deposits/user_42
 
-# 2. Sync monotonic on-chain watermarks -> advance your local DB deposit_watermarks in ONE local tx (exact-once)
+# 2. Sync monotonic on-chain watermarks -> credit delta inside your local DB transaction
 curl -X POST -H "Authorization: Bearer $API_KEY" \
   https://your-basevault.workers.dev/api/v1/deposits/user_42/sync
 
-# 3. After debiting your local DB balance + writing withdrawal_id, execute idempotently & poll /refresh until confirmed
+# 3. After debiting your local DB balance + storing withdrawal_id, execute idempotently & poll /refresh
 curl -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
   -d '{"id":"wd-0196a3f0","rail":"arb-usdc","mode":"relay","recipient":"0x...","amount_usdc_raw":25000000}' \
   https://your-basevault.workers.dev/api/v1/withdrawals
@@ -64,25 +125,16 @@ curl -X POST -H "Authorization: Bearer $API_KEY" \
 
 ---
 
-## What's Inside (Read Afterwards When You Want the Details)
-
-- **One Deposit Address Across All EVM Chains** — `BaseVaultDepositRouter` deploys deterministically via Nick's Factory (`CREATE2`) so every `slot_id` receives the exact same keyless `0x...` address across Base, Arbitrum, OP Mainnet, Polygon, Ethereum, and Avalanche.
-- **Zero Indexer / Zero Cron / Zero Durable Objects** — Monotonic watermarks verify deposits in one `eth_call` per chain; stateless D1 short leases serialize nonces; downstream callers advance withdrawals via `/refresh` or `/relayer/tick`.
-- **Unified Base Liquidity + 0 bps CCTP Sweeps** — Spoke chains sweep back to Base via Circle **CCTP v2 Standard Transfer (`maxFee = 0`)**; cross-chain withdrawals use **CCTP v2 + Forwarding Service** with zero destination gas ops.
-- **Zero-Downtime Signer Rotation + Hot/Cold Float Cap** — Rotate `BaseVault.signer` gaslessly via `pnpm rotate-signer` without changing deposit addresses or redeploying routers, and optionally cap Base hot exposure with automatic draining into a public cold wallet/Safe (`COLD_TREASURY_ADDRESS`).
-- **Permanent Escape Vouchers + Public Proof of Reserves** — Every withdrawal issues a no-deadline EIP-712 voucher for permissionless self-claim, and the embedded React Web Console exposes live hot + cold on-chain reserve checks.
-
-### Local Verification (Includes Real Anvil E2E)
+## Verification & Documentation
 
 ```bash
-pnpm check   # 19 Foundry tests + TypeScript + Vitest real-Anvil E2E + cf build
+pnpm check   # 22 Foundry tests + TypeScript + 19 Vitest real-Anvil E2E tests + cf build
 ```
 
-### Documentation
-
-- [`docs/deploy.md`](docs/deploy.md) — Wallet risk isolation details, adding new EVM chains later, key rotation, manual deploy, and GitHub Actions CI/CD.
-- [`docs/architecture.md`](docs/architecture.md) — Trust boundary (`WITHDRAW_SIGNER_KEY` explicit exception & impossible trilemma), contract invariants, and CCTP v2 flows.
-- [`docs/api.md`](docs/api.md) — Full HTTP API reference, error codes, and HMAC-SHA256 webhook verification.
+- [`AGENTS.md`](./AGENTS.md) — Machine-readable guide for AI Agents deploying and integrating BaseVault safely.
+- [`docs/deploy.md`](./docs/deploy.md) — Wallet risk isolation, adding new EVM chains later, zero-downtime `pnpm rotate-signer`, manual deploy, and GitHub Actions CI/CD.
+- [`docs/architecture.md`](./docs/architecture.md) — Trust boundary (`WITHDRAW_SIGNER_KEY` explicit exception, hot/cold float cap), contract invariants, and CCTP v2 flows.
+- [`docs/api.md`](./docs/api.md) — Complete HTTP API reference, error codes, and HMAC-SHA256 webhook verification.
 
 ## License
 
