@@ -87,7 +87,7 @@ Inspect the permissionless relayer's address, per-chain native gas balances, and
 
 ## Webhooks (Optional)
 
-Set `WEBHOOK_URL` in `wrangler.jsonc` and `WEBHOOK_SECRET` via `wrangler secret put WEBHOOK_SECRET`.
+Set `WEBHOOK_URL` in `cloudflare.config.ts` and `WEBHOOK_SECRET` via `cf workers secrets update WEBHOOK_SECRET --worker basevault --type secret_text --text "..."` (or `--secrets-file`).
 
 Events:
 - `deposit.synced` — emitted when `/deposits/:slotId/sync` observes positive new inflow (`total_observed_delta_raw > 0`)

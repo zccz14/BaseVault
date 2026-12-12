@@ -698,13 +698,54 @@ export function App() {
         {tab === 'quickstart' && (
           <div className="space-y-6">
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
-              <h2 className="text-base font-semibold">1. One-Command Bootstrap</h2>
+              <h2 className="text-base font-semibold">0. Before You Deploy (2 Role-Separated Wallets + Cloudflare cf CLI)</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Never reuse one key for signing withdrawals and paying gas. BaseVault isolates authority and gas sponsorship into two dedicated wallets:
+              </p>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-zinc-100">Cashier Signer (WITHDRAW_SIGNER_KEY)</h3>
+                    <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
+                      0 ETH · High Risk
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+                    Off-chain EIP-712 voucher signer only — <strong>needs 0 ETH</strong> and never submits transactions.
+                    Controls 100% of vault outflows and is <strong>immutable</strong> in BaseVault. Back up securely offline and never reuse.
+                  </p>
+                </div>
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-zinc-100">Gas Sponsor Relayer (RELAYER_ETH_KEY)</h3>
+                    <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                      Small Gas · Low Risk
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+                    Holds <strong>zero contract privileges</strong>. Fund only with tiny native gas (~$2–$5 ETH on Base; ~$1–$2 per spoke chain).
+                    Loss is capped at that gas balance and it can be hot-swapped anytime via <code className="text-zinc-100">cf workers secrets update</code>.
+                  </p>
+                </div>
+              </div>
+              <p className="mt-3 text-xs text-zinc-400">
+                Also prepare: Node.js 22+, pnpm, Foundry (<code className="text-zinc-200">forge</code>/<code className="text-zinc-200">anvil</code>), and a Cloudflare account logged in via <code className="text-zinc-200">pnpm exec cf auth login</code> + one D1 database (<code className="text-zinc-200">pnpm exec cf d1 create --name basevault</code>).
+              </p>
+            </section>
+
+            <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
+              <h2 className="text-base font-semibold">1. One-Command Bootstrap (cf CLI + Foundry)</h2>
               <pre className="mt-3 overflow-x-auto rounded-lg bg-zinc-950 p-4 text-xs text-zinc-200">{`git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault && pnpm install
 
+# Generate role-separated keys locally & create Cloudflare D1 via cf CLI
+pnpm bootstrap -- --generate-keys-only
+pnpm exec cf auth login
+pnpm exec cf d1 create --name basevault
+
 # Testnet dry-run (Base Sepolia) or Mainnet (Base + Arbitrum + OP + Polygon)
-pnpm bootstrap -- --network base-sepolia
-pnpm bootstrap -- --network mainnet`}</pre>
+pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>
+pnpm bootstrap -- --network mainnet --d1-id <YOUR_D1_UUID>`}</pre>
             </section>
 
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">

@@ -2,27 +2,30 @@
 /**
  * One-command BaseVault bootstrap script.
  *
- * Generates role-separated keys locally (never leaves your machine), optionally deploys
- * BaseVault + BaseVaultDepositRouter (deterministic same address across all EVM chains) +
- * BaseVaultCctpRouter via Foundry, patches `wrangler.jsonc`, migrates D1, uploads Worker
- * secrets, and deploys the Cloudflare Worker.
+ * Generates two strictly role-separated EVM keys locally (never leaves your machine),
+ * optionally deploys BaseVault + BaseVaultDepositRouter (deterministic same address across
+ * all EVM chains) + BaseVaultCctpRouter via Foundry, patches `cloudflare.config.ts` (and
+ * optionally D1 ID in `package.json`), migrates D1, builds via `cf build`, and deploys the
+ * Cloudflare Worker + secrets atomically via `cf deploy --prebuilt --secrets-file`.
  *
  * Usage:
- *   pnpm bootstrap -- --network base-sepolia
- *   pnpm bootstrap -- --network mainnet
- *   pnpm bootstrap -- --network mainnet --skip-deploy-worker
  *   pnpm bootstrap -- --generate-keys-only
+ *   pnpm bootstrap -- --network base-sepolia --d1-id <D1_UUID>
+ *   pnpm bootstrap -- --network mainnet --d1-id <D1_UUID>
+ *   pnpm bootstrap -- --network mainnet --skip-deploy-worker
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
 const STATE_FILE = resolve(ROOT, '.basevault-bootstrap.json');
-const WRANGLER_FILE = resolve(ROOT, 'wrangler.jsonc');
+const CF_CONFIG_FILE = resolve(ROOT, 'cloudflare.config.ts');
+const PKG_FILE = resolve(ROOT, 'package.json');
+const PLACEHOLDER_D1_ID = '00000000-0000-4000-8000-000000000000';
 
 const NETWORKS = {
   'base-sepolia': {
@@ -83,23 +86,32 @@ function generateKeys() {
 }
 
 function parseArgs(argv) {
-  const args = { network: 'base-sepolia', keysOnly: false, skipContracts: false, skipWorker: false, baseOnly: false };
+  const args = {
+    network: 'base-sepolia',
+    d1Id: '',
+    keysOnly: false,
+    skipContracts: false,
+    skipWorker: false,
+    baseOnly: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--network' && argv[i + 1]) args.network = argv[++i];
+    else if (a === '--d1-id' && argv[i + 1]) args.d1Id = argv[++i].trim();
     else if (a === '--generate-keys-only') args.keysOnly = true;
     else if (a === '--skip-contracts') args.skipContracts = true;
     else if (a === '--skip-deploy-worker') args.skipWorker = true;
     else if (a === '--base-only') args.baseOnly = true;
     else if (a === '--help' || a === '-h') {
-      console.log(`BaseVault Bootstrap
+      console.log(`BaseVault Bootstrap (Cloudflare cf CLI + Foundry)
 
 Options:
   --network <base-sepolia|mainnet>  Target network profile (default: base-sepolia)
+  --d1-id <uuid>                    Cloudflare D1 database UUID (patches cloudflare.config.ts & package.json)
   --base-only                       Deploy DepositRouter on Base only (skip spoke chains)
   --generate-keys-only              Only generate role-separated keys into .basevault-bootstrap.json
   --skip-contracts                  Skip Foundry contract deployment (reuse saved addresses)
-  --skip-deploy-worker              Update wrangler.jsonc but skip Cloudflare D1/secret/deploy
+  --skip-deploy-worker              Update cloudflare.config.ts but skip Cloudflare D1/secret/deploy
 `);
       process.exit(0);
     }
@@ -108,7 +120,7 @@ Options:
 }
 
 function runForgeScript(scriptTarget, rpcUrl, privateKey, extraEnv) {
-  const out = execFileSync(
+  return execFileSync(
     'forge',
     ['script', '--root', 'contracts', scriptTarget, '--rpc-url', rpcUrl, '--private-key', privateKey, '--broadcast'],
     {
@@ -117,7 +129,6 @@ function runForgeScript(scriptTarget, rpcUrl, privateKey, extraEnv) {
       encoding: 'utf8',
     },
   );
-  return out;
 }
 
 function extractFirstAddress(output, label) {
@@ -128,27 +139,37 @@ function extractFirstAddress(output, label) {
   return fallback[0];
 }
 
-function putWranglerSecret(name, value) {
-  const res = spawnSync('pnpm', ['exec', 'wrangler', 'secret', 'put', name], {
-    cwd: ROOT,
-    input: `${value}\n`,
-    stdio: ['pipe', 'inherit', 'inherit'],
-  });
-  if (res.status !== 0) {
-    throw new Error(`wrangler secret put ${name} failed`);
+function patchCloudflareConfigTextVars(updates) {
+  let content = readFileSync(CF_CONFIG_FILE, 'utf8');
+  for (const [key, val] of Object.entries(updates)) {
+    const escaped = val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const pattern = new RegExp(`(${key}:\\s*bindings\\.text\\([\\s\\S]*?)'[^']*'([\\s\\S]*?\\))`);
+    if (!pattern.test(content)) {
+      throw new Error(`Key "${key}" not found in cloudflare.config.ts`);
+    }
+    content = content.replace(pattern, `$1'${escaped}'$2`);
   }
+  writeFileSync(CF_CONFIG_FILE, content);
 }
 
-function patchWranglerVars(updates) {
-  let content = readFileSync(WRANGLER_FILE, 'utf8');
-  for (const [key, val] of Object.entries(updates)) {
-    const pattern = new RegExp(`("${key}"\\s*:\\s*)"[^"]*"`);
-    if (!pattern.test(content)) {
-      throw new Error(`Key "${key}" not found in wrangler.jsonc`);
-    }
-    content = content.replace(pattern, `$1"${val}"`);
+function patchD1DatabaseId(d1Id) {
+  let cfConfig = readFileSync(CF_CONFIG_FILE, 'utf8');
+  const d1Pattern = /(DB:\s*bindings\.d1\(\{\s*id:\s*)'[^']*'/;
+  if (!d1Pattern.test(cfConfig)) {
+    throw new Error('DB binding id not found in cloudflare.config.ts');
   }
-  writeFileSync(WRANGLER_FILE, content);
+  cfConfig = cfConfig.replace(d1Pattern, `$1'${d1Id}'`);
+  writeFileSync(CF_CONFIG_FILE, cfConfig);
+
+  let pkg = readFileSync(PKG_FILE, 'utf8');
+  pkg = pkg.replace(/cf d1 migrations apply [0-9a-f-]+/g, `cf d1 migrations apply ${d1Id}`);
+  writeFileSync(PKG_FILE, pkg);
+}
+
+function readConfiguredD1Id() {
+  const cfConfig = readFileSync(CF_CONFIG_FILE, 'utf8');
+  const match = cfConfig.match(/DB:\s*bindings\.d1\(\{\s*id:\s*'([^']+)'/);
+  return match ? match[1] : PLACEHOLDER_D1_ID;
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -167,13 +188,24 @@ if (!state.keys) {
   console.log(`\nReusing existing keys from ${STATE_FILE}:`);
 }
 
-console.log(`  WITHDRAW_SIGNER_ADDRESS (immutable SIGNER, needs 0 ETH): ${state.keys.withdrawSignerAddress}`);
-console.log(`  RELAYER_ETH_ADDRESS     (permissionless gas payer):      ${state.keys.relayerEthAddress}`);
-console.log(`  APP API_KEY             (Bearer token for your app):     ${state.keys.apiKey}`);
+console.log(`  1. WITHDRAW_SIGNER_ADDRESS (Cashier / immutable SIGNER): ${state.keys.withdrawSignerAddress}`);
+console.log('     -> Needs 0 ETH (off-chain EIP-712 signing only). HIGH RISK: controls all vault outflows & immutable; back up offline!');
+console.log(`  2. RELAYER_ETH_ADDRESS     (Gas sponsor / RelayerDO):    ${state.keys.relayerEthAddress}`);
+console.log('     -> Zero contract privileges. LOW RISK: fund with ~$2-$5 gas only; hot-swappable anytime via `cf workers secrets update`.');
+console.log(`  3. APP API_KEY             (Bearer token for your app):  ${state.keys.apiKey}`);
 
 if (args.keysOnly) {
-  console.log('\nDone (--generate-keys-only). Fund RELAYER_ETH_ADDRESS (or set DEPLOYER_KEY) before deploying contracts.');
+  console.log('\nNext steps before deploying:');
+  console.log('  1) Back up WITHDRAW_SIGNER_KEY offline (do NOT fund it with ETH).');
+  console.log('  2) Fund RELAYER_ETH_ADDRESS with a tiny amount of native gas (or pass DEPLOYER_KEY for contract deploy).');
+  console.log('  3) Log in to Cloudflare (`pnpm exec cf auth login`) & create a D1 DB (`pnpm exec cf d1 create --name basevault`).');
+  console.log('  4) Run: pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>');
   process.exit(0);
+}
+
+if (args.d1Id) {
+  patchD1DatabaseId(args.d1Id);
+  console.log(`\nUpdated D1 database ID to ${args.d1Id} in cloudflare.config.ts and package.json.`);
 }
 
 const deployerKey = process.env.DEPLOYER_KEY?.trim() || state.keys.relayerEthKey;
@@ -229,7 +261,7 @@ if (!state.contracts?.vaultAddress || !state.contracts?.depositRouterAddress) {
   throw new Error('No deployed contract addresses found. Run without --skip-contracts first.');
 }
 
-patchWranglerVars({
+patchCloudflareConfigTextVars({
   BASE_CHAIN_ID: profile.hubChainId,
   BASE_RPC_URL: profile.hubRpc,
   BASE_USDC_ADDRESS: profile.hubUsdc,
@@ -243,19 +275,45 @@ patchWranglerVars({
   CCTP_IRIS_API_URL: profile.irisApi,
   DEPOSIT_ENABLED_RAILS: (state.contracts.enabledRails ?? ['base-usdc']).join(','),
 });
-console.log('\nUpdated wrangler.jsonc with deployed contract addresses.');
+console.log('\nUpdated cloudflare.config.ts with deployed contract addresses.');
 
 if (args.skipWorker) {
   console.log('\nSkipped Cloudflare Worker deployment (--skip-deploy-worker).');
   process.exit(0);
 }
 
-console.log('\nApplying D1 migrations, pushing Worker secrets, building & deploying...');
-execFileSync('pnpm', ['db:migrate:remote'], { cwd: ROOT, stdio: 'inherit' });
-putWranglerSecret('API_KEY', state.keys.apiKey);
-putWranglerSecret('WITHDRAW_SIGNER_KEY', state.keys.withdrawSignerKey);
-putWranglerSecret('RELAYER_ETH_KEY', state.keys.relayerEthKey);
-putWranglerSecret('WEBHOOK_SECRET', state.keys.webhookSecret);
-execFileSync('pnpm', ['deploy'], { cwd: ROOT, stdio: 'inherit' });
+const currentD1Id = readConfiguredD1Id();
+if (currentD1Id === PLACEHOLDER_D1_ID) {
+  console.error(
+    '\nMissing real Cloudflare D1 database ID (still placeholder 00000000-0000-4000-8000-000000000000).\n' +
+      'Run `pnpm exec cf d1 create --name basevault` first, then re-run:\n' +
+      `  pnpm bootstrap -- --network ${args.network} --skip-contracts --d1-id <YOUR_D1_UUID>`,
+  );
+  process.exit(1);
+}
+
+console.log('\nApplying remote D1 migrations, building (`cf build`), and deploying Worker + secrets (`cf deploy`)...');
+execFileSync('pnpm', ['db:migrate'], { cwd: ROOT, stdio: 'inherit' });
+execFileSync('pnpm', ['build'], { cwd: ROOT, stdio: 'inherit' });
+
+const tmpSecretsFile = resolve(ROOT, `.basevault-secrets-${process.pid}.json`);
+writeFileSync(
+  tmpSecretsFile,
+  JSON.stringify({
+    API_KEY: state.keys.apiKey,
+    WITHDRAW_SIGNER_KEY: state.keys.withdrawSignerKey,
+    RELAYER_ETH_KEY: state.keys.relayerEthKey,
+    WEBHOOK_SECRET: state.keys.webhookSecret,
+  }),
+  { mode: 0o600 },
+);
+try {
+  execFileSync('pnpm', ['exec', 'cf', 'deploy', '--prebuilt', '--secrets-file', tmpSecretsFile], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+} finally {
+  if (existsSync(tmpSecretsFile)) unlinkSync(tmpSecretsFile);
+}
 
 console.log('\nBaseVault is live! Keep .basevault-bootstrap.json backed up offline and never commit it.');

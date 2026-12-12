@@ -39,13 +39,46 @@ Your App (any language / any DB)                 BaseVault (1 Cloudflare Worker 
 
 ---
 
-## Quickstart (5 Minutes)
+## What You Need Before Deploying
 
-### Prerequisites
+Before going live (or running a Base Sepolia testnet dry-run), prepare the following four items:
 
-- [Node.js 22+](https://nodejs.org/), [pnpm](https://pnpm.io/)
+### 1. Two Strictly Role-Separated EVM Wallets
+
+Never use the same private key for signing withdrawals and paying gas. BaseVault separates them by design:
+
+| Wallet / Secret | On-Chain Role | Gas Needed | Risk Level & Operational Posture |
+| :--- | :--- | :---: | :--- |
+| **Cashier / Treasury Signer**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 voucher signer only (never submits transactions) | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls 100% of vault outflows and is **immutable** on-chain (rotating requires deploying a new `BaseVault`). Back up securely offline, keep strictly isolated, and never reuse for any other purpose. |
+| **Gas Sponsor Relayer**<br>`RELAYER_ETH_KEY` → `RelayerDO` | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain (optional): `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot mint vouchers or redirect recipients). If lost or leaked, worst-case loss is strictly capped at the small gas balance inside the wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
+
+> **Tip:** `pnpm bootstrap -- --generate-keys-only` generates both wallets locally into `.basevault-bootstrap.json` (gitignored, `0600`). You can also optionally pass a separate one-time `DEPLOYER_KEY` for deploying the 3 contracts (none of the contracts grant `msg.sender` any admin privilege, so reusing `RELAYER_ETH_KEY` to deploy is also safe).
+
+### 2. Cloudflare Account + `cf` CLI + D1 Database
+
+- A [Cloudflare](https://dash.cloudflare.com/) account (Workers + D1 + SQLite Durable Objects).
+- Authenticate the official Cloudflare CLI (`cf`):
+  ```bash
+  pnpm exec cf auth login
+  ```
+  *(For CI/CD via GitHub Actions, configure `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets instead.)*
+- Create one D1 database and note its UUID:
+  ```bash
+  pnpm exec cf d1 create --name basevault
+  ```
+
+### 3. Local Toolchain
+
+- [Node.js 22+](https://nodejs.org/) (Node 24 recommended), [pnpm](https://pnpm.io/)
 - [Foundry](https://book.getfoundry.sh/) (`forge`, `cast`, `anvil`)
-- A [Cloudflare](https://dash.cloudflare.com/) account (`wrangler login`)
+
+### 4. *(Optional)* App Integration Settings
+
+- Decide where your app backend stores `API_KEY` (generated during bootstrap) and whether you want async webhooks (`WEBHOOK_URL` in `cloudflare.config.ts` + `WEBHOOK_SECRET`).
+
+---
+
+## Quickstart (5 Minutes)
 
 ### 1. Clone, Install & Run Full Local Verification (Includes Real Anvil E2E)
 
@@ -60,7 +93,7 @@ pnpm check
 1. `forge test` — 19 Foundry tests covering all 3 contracts, low-`s` malleability, deterministic cross-chain `CREATE2`, atomic `sweepAndWithdraw`, and CCTP anti-griefing.
 2. `tsc --noEmit` — Worker + Web Console strict TypeScript checks.
 3. `vitest run` — unit tests + full on-chain E2E test spinning up a real local `anvil` node (`CREATE2 deposit → watermark sync → RelayerDO atomic sweepAndWithdraw → idempotency → self-claim escape → reserve conservation check`).
-4. `vite build` — builds the embedded Web Console.
+4. `cf build` — builds both the Cloudflare Worker bundle and the embedded Web Console via `@cloudflare/vite-plugin`.
 
 ### 2. One-Command Bootstrap (Testnet or Mainnet)
 
@@ -68,16 +101,19 @@ pnpm check
 # Step A: generate role-separated keys locally (.basevault-bootstrap.json, gitignored)
 pnpm bootstrap -- --generate-keys-only
 
-# Step B: fund RELAYER_ETH_ADDRESS with a tiny amount of ETH for deployment + relay gas
-#   - Base Sepolia: free testnet ETH from a Base Sepolia faucet
-#   - Mainnet: ~$3 ETH on Base (plus ~$1 ETH/POL on Arbitrum, OP, Polygon if enabling multi-chain deposits)
+# Step B: prepare Cloudflare D1 & fund RELAYER_ETH_ADDRESS (NOT WITHDRAW_SIGNER_ADDRESS!)
+pnpm exec cf auth login
+pnpm exec cf d1 create --name basevault   # copy the returned database UUID
+#   - Base Sepolia: send free testnet ETH to RELAYER_ETH_ADDRESS from a Base Sepolia faucet
+#   - Mainnet: send ~$3 ETH on Base (plus ~$1-$2 ETH/POL on Arbitrum, OP, Polygon if enabling multi-chain deposits)
+#   - Keep WITHDRAW_SIGNER_ADDRESS at 0 ETH and back up WITHDRAW_SIGNER_KEY offline!
 
-# Step C: deploy contracts + patch wrangler.jsonc + migrate D1 + push secrets + deploy Worker
-pnpm bootstrap -- --network base-sepolia
+# Step C: deploy contracts + patch cloudflare.config.ts + migrate D1 + deploy Worker & secrets via `cf`
+pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>
 # or mainnet:
-pnpm bootstrap -- --network mainnet
+pnpm bootstrap -- --network mainnet --d1-id <YOUR_D1_UUID>
 # or start Base-only and add Arbitrum / OP / Polygon later with zero address changes:
-pnpm bootstrap -- --network mainnet --base-only
+pnpm bootstrap -- --network mainnet --base-only --d1-id <YOUR_D1_UUID>
 ```
 
 ---
@@ -142,7 +178,7 @@ The same `id` always maps to the same on-chain `bytes32 withdrawId` (guarded by 
 
 - [`docs/architecture.md`](docs/architecture.md) — Trust boundary (`WITHDRAW_SIGNER_KEY` explicit exception & impossible trilemma), contract invariants, and CCTP v2 flows.
 - [`docs/api.md`](docs/api.md) — Full HTTP API reference, error codes, and HMAC-SHA256 webhook verification.
-- [`docs/deploy.md`](docs/deploy.md) — Manual & CI/CD deployment, Base Sepolia dry-run, adding chains later, and relayer operations.
+- [`docs/deploy.md`](docs/deploy.md) — Pre-deployment checklist, manual & `cf` CLI deployment, Base Sepolia dry-run, adding chains later, and CI/CD operations.
 
 ---
 
