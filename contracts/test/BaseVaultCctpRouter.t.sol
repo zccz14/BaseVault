@@ -8,6 +8,7 @@ import {BaseVaultDepositRouter} from "../src/BaseVaultDepositRouter.sol";
 interface Vm {
     function addr(uint256 privateKey) external pure returns (address);
     function sign(uint256 privateKey, bytes32 digest) external pure returns (uint8 v, bytes32 r, bytes32 s);
+    function prank(address msgSender) external;
     function expectRevert(bytes4 revertData) external;
     function chainId(uint256 newChainId) external;
 }
@@ -110,6 +111,7 @@ contract BaseVaultCctpRouterTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     uint256 private constant SIGNER_PK = 0x1111111111111111111111111111111111111111111111111111111111111111;
+    uint256 private constant NEW_SIGNER_PK = 0x2222222222222222222222222222222222222222222222222222222222222222;
     bytes private constant FORWARD_HOOK =
         hex"636374702d666f72776172640000000000000000000000000000000000000000";
 
@@ -125,19 +127,23 @@ contract BaseVaultCctpRouterTest {
         signer = vm.addr(SIGNER_PK);
         usdc = new MockCctpUSDC();
         messenger = new MockTokenMessengerV2(usdc);
-        vault = new BaseVault(address(usdc), signer);
+        vault = new BaseVault(address(usdc), signer, signer);
         depositRouter = new BaseVaultDepositRouter(address(vault));
         cctpRouter = new BaseVaultCctpRouter(address(vault), address(depositRouter), address(messenger));
     }
 
-    function _signForRouter(bytes32 wid, uint256 amount) private view returns (bytes memory) {
+    function _signForRouterWithKey(uint256 pk, bytes32 wid, uint256 amount) private view returns (bytes memory) {
         bytes32 digest = vault.hashWithdrawal(wid, address(cctpRouter), amount);
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, digest);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
         return abi.encodePacked(r, s, v);
     }
 
+    function _signForRouter(bytes32 wid, uint256 amount) private view returns (bytes memory) {
+        return _signForRouterWithKey(SIGNER_PK, wid, amount);
+    }
+
     function testConstructorRejectsMismatchedDepositRouter() public {
-        BaseVault otherVault = new BaseVault(address(usdc), signer);
+        BaseVault otherVault = new BaseVault(address(usdc), signer, signer);
         BaseVaultDepositRouter wrongRouter = new BaseVaultDepositRouter(address(otherVault));
 
         vm.expectRevert(BaseVaultCctpRouter.InvalidDepositRouter.selector);
@@ -177,11 +183,9 @@ contract BaseVaultCctpRouterTest {
         bytes32 wid = cctpRouter.computeWithdrawId(salt, 2, recipient, amount, maxFee, 1000, FORWARD_HOOK);
         bytes memory sig = _signForRouter(wid, amount);
 
-        // Attacker front-runs by calling vault.withdraw directly to cctpRouter.
         vault.withdraw(wid, address(cctpRouter), amount, sig);
         require(usdc.balanceOf(address(cctpRouter)) == amount, "funds landed on router");
 
-        // Router detects VAULT.used && !routed, re-verifies signature, and completes CCTP burn.
         cctpRouter.withdrawViaCctp(salt, 2, recipient, amount, maxFee, 1000, FORWARD_HOOK, sig);
         require(cctpRouter.routed(wid), "routed after griefing");
         require(usdc.balanceOf(address(cctpRouter)) == 0, "no stranded funds");
@@ -219,5 +223,31 @@ contract BaseVaultCctpRouterTest {
 
         require(messenger.burnCount() == 1 && messenger.lastAmount() == amount, "cctp burned");
         require(usdc.balanceOf(address(vault)) == 3_000_000, "remainder kept in vault");
+    }
+
+    function testWithdrawViaCctpAfterSignerRotation() public {
+        usdc.mint(address(vault), 20_000_000);
+        address newSigner = vm.addr(NEW_SIGNER_PK);
+
+        vm.prank(signer);
+        vault.rotateSigner(newSigner, newSigner);
+
+        bytes32 salt = keccak256("cctp-rotated");
+        bytes32 recipient = bytes32(uint256(uint160(address(0xBEEF))));
+        uint256 amount = 7_000_000;
+        uint256 maxFee = 20_000;
+        bytes32 wid = cctpRouter.computeWithdrawId(salt, 3, recipient, amount, maxFee, 1000, FORWARD_HOOK);
+
+        // Old signer voucher is rejected.
+        bytes memory oldSig = _signForRouterWithKey(SIGNER_PK, wid, amount);
+        vm.expectRevert(BaseVault.InvalidSignature.selector);
+        cctpRouter.withdrawViaCctp(salt, 3, recipient, amount, maxFee, 1000, FORWARD_HOOK, oldSig);
+
+        // New signer voucher succeeds (including anti-griefing re-verification path).
+        bytes memory newSig = _signForRouterWithKey(NEW_SIGNER_PK, wid, amount);
+        vault.withdraw(wid, address(cctpRouter), amount, newSig);
+        cctpRouter.withdrawViaCctp(salt, 3, recipient, amount, maxFee, 1000, FORWARD_HOOK, newSig);
+        require(cctpRouter.routed(wid), "routed with rotated signer");
+        require(messenger.burnCount() == 1 && messenger.lastAmount() == amount, "burned with rotated signer");
     }
 }

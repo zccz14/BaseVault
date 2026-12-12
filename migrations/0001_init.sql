@@ -18,9 +18,12 @@ CREATE INDEX deposit_slots_rail_unswept ON deposit_slots(rail, unswept_usdc_raw 
 
 -- 2. Idempotent withdrawal execution table keyed by the caller's withdrawal `id`:
 --    persists permanent EIP-712 vouchers (escape hatch), relayer tx hashes, and CCTP forwarding progress.
+--    `kind = 'user'` counts as user outflow; `kind = 'rebalance'` records internal hot->cold treasury drains
+--    so reserve conservation (`deposits - user_withdrawals == vault + unswept + in_flight + cold`) stays exact.
 --    Intentionally stores NO user/account ownership or balance checks.
 CREATE TABLE withdrawals (
   id                 TEXT PRIMARY KEY,
+  kind               TEXT NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'rebalance')),
   withdraw_id_hex    TEXT NOT NULL UNIQUE,
   rail               TEXT NOT NULL,
   mode               TEXT NOT NULL CHECK (mode IN ('relay', 'self')),

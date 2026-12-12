@@ -5,6 +5,7 @@ import { EvmRpcClient } from './evm';
 import { HttpError, fail, requireApiKey } from './http';
 import { nowSeconds } from './ids';
 import { errorSummary, logError } from './log';
+import { rebalanceHotFloat, resignPendingWithdrawals } from './treasury';
 import {
   buildVoucherPayload,
   createWithdrawal,
@@ -22,12 +23,18 @@ import {
 } from './vault';
 import { emitWebhook } from './webhook';
 
-function safeWaitUntil(c: { executionCtx: { waitUntil(p: Promise<unknown>): void } }, promise: Promise<unknown>): void {
+function safeWaitUntil(
+  c: { executionCtx: { waitUntil(p: Promise<unknown>): void } },
+  task: () => Promise<unknown>,
+): void {
+  let ctx: { waitUntil(p: Promise<unknown>): void };
   try {
-    c.executionCtx.waitUntil(promise);
+    ctx = c.executionCtx;
   } catch {
     // Non-Worker runtimes (e.g. unit tests calling app.request directly) have no executionCtx.
+    return;
   }
+  ctx.waitUntil(task());
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -49,6 +56,7 @@ app.get('/api/v1/health', (c) => {
     withdraw_signing_enabled: cfg.withdrawSigningEnabled,
     relay_enabled: cfg.relayEnabled,
     cctp_enabled: cfg.cctpEnabled,
+    hot_cold_cap_enabled: cfg.hotColdCapEnabled,
     timestamp: nowSeconds(),
   });
 });
@@ -72,20 +80,27 @@ app.get('/api/v1/rails', (c) => {
 
 app.get('/api/v1/reserve', async (c) => {
   const cfg = vaultConfig(c.env);
-  const [reserve, recentCctpSweeps, vaultUsdcRaw] = await Promise.all([
+  const rpc = cfg.enabled && cfg.vaultAddress ? new EvmRpcClient(cfg.rpcUrls) : null;
+  const [reserve, recentCctpSweeps, vaultUsdcRaw, coldUsdcRaw, onchainSigner, onchainAuthority] = await Promise.all([
     getReserveSnapshot(c.env),
     listRecentCctpSweeps(c.env, 15),
-    cfg.enabled && cfg.vaultAddress
-      ? new EvmRpcClient(cfg.rpcUrls)
-          .getErc20Balance(cfg.usdcAddress, cfg.vaultAddress, 'latest')
-          .catch(() => null)
+    rpc ? rpc.getErc20Balance(cfg.usdcAddress, cfg.vaultAddress!, 'latest').catch(() => null) : Promise.resolve(null),
+    rpc && cfg.coldTreasuryAddress
+      ? rpc.getErc20Balance(cfg.usdcAddress, cfg.coldTreasuryAddress, 'latest').catch(() => null)
       : Promise.resolve(null),
+    rpc ? rpc.getVaultSigner(cfg.vaultAddress!).catch(() => null) : Promise.resolve(null),
+    rpc ? rpc.getVaultAuthority(cfg.vaultAddress!).catch(() => null) : Promise.resolve(null),
   ]);
 
   const onchainTotalRaw =
     vaultUsdcRaw !== null
-      ? Number(vaultUsdcRaw) + reserve.total_unswept_usdc_raw + reserve.in_flight_cctp_usdc_raw
+      ? Number(vaultUsdcRaw) +
+        reserve.total_unswept_usdc_raw +
+        reserve.in_flight_cctp_usdc_raw +
+        (coldUsdcRaw !== null ? Number(coldUsdcRaw) : 0)
       : null;
+
+  const hotExposureRaw = vaultUsdcRaw !== null ? Number(vaultUsdcRaw) + reserve.base_unswept_usdc_raw : null;
 
   return c.json(
     {
@@ -95,13 +110,18 @@ app.get('/api/v1/reserve', async (c) => {
       vault_address: cfg.vaultAddress,
       deposit_router_address: cfg.depositRouterAddress,
       deposit_sweeper_init_code_hash: cfg.depositSweeperInitCodeHash,
-      signer_address: cfg.signerAddress,
+      signer_address: onchainSigner ?? cfg.signerAddress,
+      authority_address: onchainAuthority,
       explorer_url: cfg.explorerUrl,
       withdraw_signing_enabled: cfg.withdrawSigningEnabled,
       relay_enabled: cfg.relayEnabled,
       cctp_enabled: cfg.cctpEnabled,
       cctp_router_address: cfg.cctpRouterAddress,
       cctp_token_messenger_address: cfg.cctpTokenMessengerAddress,
+      hot_cold_cap_enabled: cfg.hotColdCapEnabled,
+      cold_treasury_address: cfg.coldTreasuryAddress,
+      hot_float_max_raw: cfg.hotFloatMaxRaw !== null ? Number(cfg.hotFloatMaxRaw) : null,
+      hot_float_target_raw: cfg.hotFloatTargetRaw !== null ? Number(cfg.hotFloatTargetRaw) : null,
       deposit_rails: cfg.depositRails.map((r) => ({
         rail: r.rail,
         name: r.name,
@@ -118,8 +138,12 @@ app.get('/api/v1/reserve', async (c) => {
         vaultUsdcRaw !== null
           ? {
               vault_usdc_raw: vaultUsdcRaw.toString(),
+              cold_usdc_raw: coldUsdcRaw !== null ? coldUsdcRaw.toString() : null,
+              hot_exposure_raw: String(hotExposureRaw),
               total_onchain_usdc_raw: String(onchainTotalRaw),
               delta_vs_expected_raw: String((onchainTotalRaw ?? 0) - reserve.expected_onchain_usdc_raw),
+              signer_address: onchainSigner,
+              authority_address: onchainAuthority,
               checked_at: nowSeconds(),
             }
           : null,
@@ -153,13 +177,16 @@ authed.get('/deposits/:slotId', async (c) => {
 });
 
 authed.post('/deposits/:slotId/sync', async (c) => {
+  const cfg = vaultConfig(c.env);
   const result = await syncDepositSlot(c.env, c.req.param('slotId'));
   for (const rail of result.sweep_rails) {
-    safeWaitUntil(c, dispatchRelayerSweep(c.env, rail));
+    safeWaitUntil(c, () => dispatchRelayerSweep(c.env, rail));
+  }
+  if (cfg.hotColdCapEnabled && result.total_observed_delta_raw > 0) {
+    safeWaitUntil(c, () => rebalanceHotFloat(c.env));
   }
   if (result.total_observed_delta_raw > 0) {
-    safeWaitUntil(
-      c,
+    safeWaitUntil(c, () =>
       emitWebhook(c.env, 'deposit.synced', {
         slot_id: result.slot_id,
         deposit_address: result.deposit_address,
@@ -213,6 +240,11 @@ authed.post('/withdrawals', async (c) => {
   );
 });
 
+authed.post('/withdrawals/resign-pending', async (c) => {
+  const result = await resignPendingWithdrawals(c.env);
+  return c.json(result);
+});
+
 authed.get('/withdrawals/:id', async (c) => {
   const cfg = vaultConfig(c.env);
   const row = await getWithdrawal(c.env, c.req.param('id'));
@@ -225,14 +257,21 @@ authed.post('/withdrawals/:id/refresh', async (c) => {
   return c.json({ withdrawal: { ...row, voucher: buildVoucherPayload(cfg, row) } });
 });
 
+authed.post('/treasury/rebalance', async (c) => {
+  const result = await rebalanceHotFloat(c.env);
+  return c.json(result);
+});
+
 authed.get('/relayer/status', async (c) => {
   const status = await fetchRelayerStatus(c.env);
   return c.json(status);
 });
 
 authed.post('/relayer/tick', async (c) => {
+  const cfg = vaultConfig(c.env);
   const result = await dispatchRelayerTick(c.env);
-  return c.json(result);
+  const rebalance = cfg.hotColdCapEnabled ? await rebalanceHotFloat(c.env) : null;
+  return c.json({ ...result, rebalance });
 });
 
 authed.post('/relayer/sweep', async (c) => {

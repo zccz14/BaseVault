@@ -30,7 +30,7 @@ export default defineConfig({
       BASE_USDC_ADDRESS: bindings.text('0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'),
       BASE_EXPLORER_URL: bindings.text('https://basescan.org'),
 
-      // Deployed contract addresses (populated by `pnpm bootstrap` or manual deploy).
+      // Deployed contract addresses (populated by `pnpm up` or manual deploy).
       // Leaving them empty keeps the Worker running in graceful unconfigured mode.
       BASE_VAULT_ADDRESS: bindings.text(''),
       DEPOSIT_ROUTER_ADDRESS: bindings.text(''),
@@ -53,6 +53,12 @@ export default defineConfig({
 
       // Auto-sweep threshold in raw USDC (6 decimals): 50_000_000 = $50.00.
       AUTO_SWEEP_THRESHOLD_RAW: bindings.text('50000000'),
+
+      // Optional hot/cold treasury float cap (public cold address only, zero cold key on server).
+      // When Base hot exposure exceeds HOT_FLOAT_MAX_RAW, excess USDC drains down to HOT_FLOAT_TARGET_RAW.
+      COLD_TREASURY_ADDRESS: bindings.text(''),
+      HOT_FLOAT_MAX_RAW: bindings.text(''),
+      HOT_FLOAT_TARGET_RAW: bindings.text(''),
 
       // Optional webhook endpoint for async notifications (HMAC-SHA256 signed when WEBHOOK_SECRET is set).
       WEBHOOK_URL: bindings.text(''),

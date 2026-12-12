@@ -7,7 +7,7 @@ interface IERC20Approve {
 
 interface IBaseVaultForCctp {
     function USDC() external view returns (address);
-    function SIGNER() external view returns (address);
+    function signer() external view returns (address);
     function used(bytes32 withdrawId) external view returns (bool);
     function hashWithdrawal(bytes32 withdrawId, address recipient, uint256 amount) external view returns (bytes32);
     function withdraw(bytes32 withdrawId, address recipient, uint256 amount, bytes calldata signature) external;
@@ -51,7 +51,9 @@ interface ITokenMessengerV2 {
  *     tampering changes `withdrawId` and fails `BaseVault` signature verification.
  *   - Anti-griefing: if someone front-runs by calling `BaseVault.withdraw(withdrawId, router, amount, sig)`
  *     directly, this router detects `VAULT.used(withdrawId) && !routed[withdrawId]`, re-verifies the same
- *     `SIGNER` EIP-712 voucher, and executes the CCTP burn so funds can never be stranded.
+ *     voucher against the live `VAULT.signer()`, and executes the CCTP burn so funds can never be stranded.
+ *   - Seamless signer rotation: reads `VAULT.signer()` dynamically so rotating `BaseVault`'s withdraw signer
+ *     takes effect immediately without redeploying the CCTP router.
  *   - Permissionless escape: `destinationCaller = bytes32(0)` allows Circle Forwarding Service to auto-mint
  *     on the destination chain while still permitting anyone to claim manually with an Iris attestation.
  */
@@ -59,7 +61,6 @@ contract BaseVaultCctpRouter {
     address public immutable VAULT;
     address public immutable DEPOSIT_ROUTER;
     address public immutable USDC;
-    address public immutable SIGNER;
     address public immutable TOKEN_MESSENGER;
 
     bytes32 public constant CCTP_WITHDRAW_TAG = keccak256("BASEVAULT_CCTP_V2_WITHDRAW");
@@ -92,13 +93,12 @@ contract BaseVaultCctpRouter {
         }
         if (IDepositRouterSweep(depositRouter).BASE_VAULT() != vault) revert InvalidDepositRouter();
         address usdc = IBaseVaultForCctp(vault).USDC();
-        address signer = IBaseVaultForCctp(vault).SIGNER();
-        if (usdc == address(0) || signer == address(0)) revert ZeroAddress();
+        address currentSigner = IBaseVaultForCctp(vault).signer();
+        if (usdc == address(0) || currentSigner == address(0)) revert ZeroAddress();
 
         VAULT = vault;
         DEPOSIT_ROUTER = depositRouter;
         USDC = usdc;
-        SIGNER = signer;
         TOKEN_MESSENGER = tokenMessenger;
     }
 
@@ -179,7 +179,7 @@ contract BaseVaultCctpRouter {
         );
         if (routed[withdrawId]) revert AlreadyRouted();
 
-        // INVARIANT: Only a valid SIGNER voucher targeting `address(this)` can move funds from VAULT here.
+        // INVARIANT: Only a valid current-signer voucher targeting `address(this)` can move funds from VAULT here.
         // If someone already called `VAULT.withdraw(withdrawId, address(this), amount, signature)` directly,
         // the USDC is already held by this contract; re-verifying the same voucher allows the CCTP burn to finish.
         if (!IBaseVaultForCctp(VAULT).used(withdrawId)) {
@@ -232,7 +232,7 @@ contract BaseVaultCctpRouter {
 
         bytes32 digest = IBaseVaultForCctp(VAULT).hashWithdrawal(withdrawId, address(this), amount);
         address recovered = ecrecover(digest, v, r, s);
-        if (recovered == address(0) || recovered != SIGNER) revert InvalidSignature();
+        if (recovered == address(0) || recovered != IBaseVaultForCctp(VAULT).signer()) revert InvalidSignature();
     }
 
     function _safeApprove(address spender, uint256 amount) private {

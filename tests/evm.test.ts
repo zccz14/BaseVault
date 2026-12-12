@@ -12,6 +12,10 @@ import {
   recoverWithdrawalSigner,
   rlpEncode,
   signEip1559Transaction,
+  encodeRotateSignerBySigCall,
+  encodeRotateSignerCall,
+  recoverRotateSignerAuthority,
+  signRotateSigner,
   signWithdrawalVoucher,
   slotIdToBytes32,
 } from '../src/evm';
@@ -82,6 +86,21 @@ describe('evm primitives', () => {
       hookDataHex: '0x636374702d666f72776172640000000000000000000000000000000000000000',
     });
     expect(id1).not.toBe(id2);
+  });
+
+  it('signs and recovers EIP-712 RotateSigner payloads and encodes rotation calldata', () => {
+    const newSigner = '0x90F79bf6EB2c4f870365E785982E1f101E93b906';
+    const params = {
+      chainId: 8453n,
+      vaultAddress: '0x1111111111111111111111111111111111111111',
+      newSigner,
+      newAuthority: newSigner,
+      nonce: 0n,
+    };
+    const sig = signRotateSigner(TEST_PK, params);
+    expect(recoverRotateSignerAuthority(sig, params)).toBe(TEST_ADDR);
+    expect(encodeRotateSignerCall(newSigner, newSigner)).toMatch(/^0x[0-9a-f]{136}$/);
+    expect(encodeRotateSignerBySigCall(newSigner, newSigner, 0n, sig)).toMatch(/^0x[0-9a-f]+$/);
   });
 
   it('encodes RLP and signs EIP-1559 transactions', () => {

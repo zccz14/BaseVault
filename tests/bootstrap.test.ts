@@ -8,6 +8,7 @@ import {
   patchCloudflareConfig,
   resolveKeys,
 } from '../scripts/bootstrap.mjs';
+import { computeRotationPlan, parseRotateArgs } from '../scripts/rotate-signer.mjs';
 
 const CF_CONFIG_PATH = fileURLToPath(new URL('../cloudflare.config.ts', import.meta.url).href);
 
@@ -64,10 +65,47 @@ describe('bootstrap (pnpm up) helpers', () => {
       CCTP_MESSAGE_TRANSMITTER_ADDRESS: '0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275',
       CCTP_IRIS_API_URL: 'https://iris-api-sandbox.circle.com',
       DEPOSIT_ENABLED_RAILS: 'base-usdc',
+      COLD_TREASURY_ADDRESS: '0x5555555555555555555555555555555555555555',
+      HOT_FLOAT_MAX_RAW: '5000000000',
+      HOT_FLOAT_TARGET_RAW: '2000000000',
       WEBHOOK_URL: 'https://example.com/hook',
     });
     expect(patched).toContain("BASE_VAULT_ADDRESS: bindings.text('0x1111111111111111111111111111111111111111')");
     expect(patched).toContain("DEPOSIT_ENABLED_RAILS: bindings.text('base-usdc')");
+    expect(patched).toContain("COLD_TREASURY_ADDRESS: bindings.text('0x5555555555555555555555555555555555555555')");
+    expect(patched).toContain("HOT_FLOAT_MAX_RAW: bindings.text('5000000000')");
     expect(patched).toContain("WEBHOOK_URL: bindings.text('https://example.com/hook')");
+  });
+
+  it('plans signer rotation atomically in 2-wallet mode and preserves separate cold authority', () => {
+    const oldSigner = '0x1111111111111111111111111111111111111111';
+    const newSigner = '0x2222222222222222222222222222222222222222';
+    const coldAuth = '0x3333333333333333333333333333333333333333';
+
+    const twoWallet = computeRotationPlan({
+      onchainSigner: oldSigner,
+      onchainAuthority: oldSigner,
+      newSigner,
+    });
+    expect(twoWallet.mode).toBe('two-wallet-atomic');
+    expect(twoWallet.newAuthorityParam).toBe(newSigner);
+    expect(twoWallet.effectiveAuthorityAfter).toBe(newSigner);
+
+    const coldPreserved = computeRotationPlan({
+      onchainSigner: oldSigner,
+      onchainAuthority: coldAuth,
+      newSigner,
+    });
+    expect(coldPreserved.mode).toBe('cold-authority-preserved');
+    expect(coldPreserved.newAuthorityParam).toBe('0x0000000000000000000000000000000000000000');
+    expect(coldPreserved.effectiveAuthorityAfter).toBe(coldAuth);
+
+    const args = parseRotateArgs(['--generate', '--onchain-only', '--url', 'https://vault.example.com/']);
+    expect(args).toEqual({
+      generate: true,
+      onchainOnly: true,
+      newAuthority: '',
+      vaultUrl: 'https://vault.example.com',
+    });
   });
 });

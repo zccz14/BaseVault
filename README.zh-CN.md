@@ -12,7 +12,7 @@
 
 只需提前准备好 **2 把分开的 EVM 钱包**（不需要记别的配置）：
 
-1. **出纳钱包 `WITHDRAW_SIGNER_KEY`**：**不需要充任何 Gas（0 ETH）**，仅链下签发提现支票。*权限高、合约内不可更改，做好离线备份即可。*
+1. **出纳钱包 `WITHDRAW_SIGNER_KEY`**：**不需要充任何 Gas（0 ETH）**，仅链下签发提现支票。*随时可用 `pnpm rotate-signer` 零中断换钥（充值地址不变、合约不重部署）；可选填离线冷公钥 `AUTHORITY_ADDRESS` 与热冷水位 `COLD_TREASURY_ADDRESS` / `HOT_FLOAT_MAX_RAW` 把热池风险物理封顶。*
 2. **Gas 赞助钱包 `RELAYER_ETH_KEY`**：**合约内零特权**，Base 上放约 `$3` ETH（若同时开 Arbitrum / OP / Polygon 多链充值，各链再放 `$1–$2` 原生 Gas）。*丢了问题也不大，随时可热换。*
 
 装好 [Node.js 22+](https://nodejs.org/)、[pnpm](https://pnpm.io/)、[Foundry](https://book.getfoundry.sh/) 并准备一个 [Cloudflare](https://dash.cloudflare.com/) 账号后，**直接一条命令跑完**：

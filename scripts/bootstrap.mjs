@@ -347,7 +347,14 @@ async function main() {
   const deployerAddress = evmAddressFromKey(deployerKey);
 
   console.log(`\nBaseVault Deploy -> ${profile.label}`);
-  console.log(`  Cashier Signer (0 ETH, immutable): ${state.keys.withdrawSignerAddress}`);
+  const authorityAddress = (mergedEnv.AUTHORITY_ADDRESS || "").trim() || state.keys.withdrawSignerAddress;
+  console.log(`  Cashier Signer (0 ETH, rotatable): ${state.keys.withdrawSignerAddress}`);
+  if (authorityAddress.toLowerCase() !== state.keys.withdrawSignerAddress.toLowerCase()) {
+    console.log(`  Signer Authority (cold address):   ${authorityAddress}`);
+  }
+  if (mergedEnv.COLD_TREASURY_ADDRESS?.trim()) {
+    console.log(`  Cold Treasury (public address):    ${mergedEnv.COLD_TREASURY_ADDRESS.trim()}`);
+  }
   console.log(`  Gas Sponsor Relayer (low risk):    ${state.keys.relayerEthAddress}`);
   if (deployerAddress.toLowerCase() !== state.keys.relayerEthAddress.toLowerCase()) {
     console.log(`  Contract Deployer (one-time):      ${deployerAddress}`);
@@ -405,6 +412,7 @@ async function main() {
       const vaultOut = runForgeScript('script/DeployBaseVault.s.sol:DeployBaseVault', profile.hubRpc, deployerKey, {
         USDC_ADDRESS: profile.hubUsdc,
         WITHDRAW_SIGNER_ADDRESS: state.keys.withdrawSignerAddress,
+        AUTHORITY_ADDRESS: authorityAddress,
       });
       vaultAddress = extractFirstAddress(vaultOut, 'vault');
       console.log(`  BaseVault deployed:           ${vaultAddress}`);
@@ -473,6 +481,9 @@ async function main() {
     CCTP_MESSAGE_TRANSMITTER_ADDRESS: profile.messageTransmitter,
     CCTP_IRIS_API_URL: profile.irisApi,
     DEPOSIT_ENABLED_RAILS: (state.contracts.enabledRails ?? ['base-usdc']).join(','),
+    ...(mergedEnv.COLD_TREASURY_ADDRESS ? { COLD_TREASURY_ADDRESS: mergedEnv.COLD_TREASURY_ADDRESS.trim() } : {}),
+    ...(mergedEnv.HOT_FLOAT_MAX_RAW ? { HOT_FLOAT_MAX_RAW: mergedEnv.HOT_FLOAT_MAX_RAW.trim() } : {}),
+    ...(mergedEnv.HOT_FLOAT_TARGET_RAW ? { HOT_FLOAT_TARGET_RAW: mergedEnv.HOT_FLOAT_TARGET_RAW.trim() } : {}),
     ...(mergedEnv.WEBHOOK_URL ? { WEBHOOK_URL: mergedEnv.WEBHOOK_URL.trim() } : {}),
   });
   writeFileSync(CF_CONFIG_FILE, updatedConfig);
@@ -520,7 +531,7 @@ async function main() {
   console.log(`  Enabled rails:   ${(state.contracts.enabledRails ?? ['base-usdc']).join(', ')}`);
   console.log(`  D1 database ID:  ${d1Id}`);
   console.log(`\nBackup reminder: keep ${STATE_FILE} backed up offline (gitignored, mode 0600).`);
-  console.log('  - WITHDRAW_SIGNER_KEY needs 0 ETH and is high-risk (immutable in BaseVault).');
+  console.log('  - WITHDRAW_SIGNER_KEY needs 0 ETH and can be rotated zero-downtime anytime via `pnpm rotate-signer`.');
   console.log('  - RELAYER_ETH_KEY holds zero privileges and can be hot-swapped anytime.');
 }
 

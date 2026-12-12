@@ -60,6 +60,7 @@ export function App() {
   const [reserve, setReserve] = useState<ReserveResponse | null>(null);
   const [reserveLoading, setReserveLoading] = useState(true);
   const [reserveError, setReserveError] = useState<string | null>(null);
+  const [rebalanceNote, setRebalanceNote] = useState<string | null>(null);
 
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('basevault_api_key') ?? '');
   const [apiKeyInput, setApiKeyInput] = useState(apiKey);
@@ -221,6 +222,26 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [tab, apiKey, hasActiveWithdrawals, loadWithdrawals, loadReserve]);
 
+  const handleRebalanceTreasury = async () => {
+    if (!apiKey) {
+      setReserveError("Enter your API_KEY in the top bar first.");
+      return;
+    }
+    setReserveError(null);
+    setRebalanceNote(null);
+    try {
+      const res = await api.rebalanceTreasury(apiKey);
+      setRebalanceNote(
+        res.triggered
+          ? `Drained ${formatUsdc(res.drain_amount_raw)} to cold treasury (${res.reason})`
+          : `No drain needed (${res.reason})`,
+      );
+      await loadReserve();
+    } catch (err) {
+      setReserveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleTickRelayer = async () => {
     if (!apiKey) return;
     try {
@@ -329,14 +350,24 @@ export function App() {
                   Verifiable on-chain USDC balance vs. cumulative observed deposits minus issued withdrawal vouchers.
                 </p>
               </div>
-              <button
-                onClick={() => void loadReserve()}
-                disabled={reserveLoading}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium hover:bg-zinc-800 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${reserveLoading ? 'animate-spin' : ''}`} />
-                Refresh
-              </button>
+              <div className="flex items-center gap-2">
+                {reserve?.hot_cold_cap_enabled && apiKey && (
+                  <button
+                    onClick={() => void handleRebalanceTreasury()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-500/20"
+                  >
+                    Rebalance Hot Float
+                  </button>
+                )}
+                <button
+                  onClick={() => void loadReserve()}
+                  disabled={reserveLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reserveLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
             </div>
 
             {reserveError && (
@@ -344,12 +375,21 @@ export function App() {
                 {reserveError}
               </div>
             )}
+            {rebalanceNote && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-200">
+                {rebalanceNote}
+              </div>
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <MetricCard
-                label="BaseVault On-Chain USDC"
+                label="Hot Vault / Cold Treasury"
                 value={formatUsdc(reserve?.onchain?.vault_usdc_raw)}
-                sub="Live ERC-20 balanceOf(BaseVault)"
+                sub={
+                  reserve?.cold_treasury_address
+                    ? `Cold ${formatUsdc(reserve.onchain?.cold_usdc_raw)} · Cap ${formatUsdc(reserve.hot_float_max_raw)}`
+                    : "Live ERC-20 balanceOf(BaseVault)"
+                }
               />
               <MetricCard
                 label="Unswept + In-Flight CCTP"
@@ -385,7 +425,11 @@ export function App() {
                       ['BaseVault', reserve?.vault_address],
                       ['BaseVaultDepositRouter (Unified EVM)', reserve?.deposit_router_address],
                       ['BaseVaultCctpRouter', reserve?.cctp_router_address],
-                      ['Withdraw Signer (SIGNER)', reserve?.signer_address],
+                      ['Withdraw Signer (signer)', reserve?.signer_address],
+                      ['Rotation Authority (authority)', reserve?.authority_address],
+                      ...(reserve?.cold_treasury_address
+                        ? ([['Cold Treasury (Public)', reserve.cold_treasury_address]] as const)
+                        : ([] as const)),
                       ['Hub USDC', reserve?.usdc_address],
                     ] as const
                   ).map(([label, addr]) => (
@@ -693,7 +737,14 @@ export function App() {
                   <tbody className="divide-y divide-zinc-800/60">
                     {withdrawals.map((w) => (
                       <tr key={w.id}>
-                        <td className="py-2 pr-3 font-mono">{w.id}</td>
+                        <td className="py-2 pr-3 font-mono">
+                          {w.id}
+                          {w.kind === "rebalance" && (
+                            <span className="ml-1.5 rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-sans text-[10px] text-cyan-300">
+                              rebalance
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2 pr-3">{w.rail} · {w.mode}</td>
                         <td className="py-2 pr-3 font-mono">{shortHex(w.recipient)}</td>
                         <td className="py-2 pr-3 font-mono">{formatUsdc(w.amount_usdc_raw)}</td>
@@ -748,7 +799,7 @@ export function App() {
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-zinc-300">
                     Off-chain EIP-712 voucher signer only — <strong>needs 0 ETH</strong> and never submits transactions.
-                    Controls 100% of vault outflows and is <strong>immutable</strong> in BaseVault. Back up securely offline and never reuse.
+                    Controls hot-vault outflows and can be rotated zero-downtime anytime via <code className="text-zinc-100">pnpm rotate-signer</code> without changing deposit addresses. Pair with optional cold <code className="text-zinc-100">AUTHORITY_ADDRESS</code> + <code className="text-zinc-100">COLD_TREASURY_ADDRESS</code> to cap hot-pool blast radius.
                   </p>
                 </div>
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4">
