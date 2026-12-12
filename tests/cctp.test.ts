@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeCctpFeeBreakdown,
+  parseIrisAttestation,
+  parseIrisForwardStatus,
+} from '../src/cctp';
+
+describe('cctp helpers', () => {
+  it('computes Fast Transfer + Forwarding fee breakdown with 20% maxFee buffer', () => {
+    const out = computeCctpFeeBreakdown(
+      [
+        { finalityThreshold: 1000, minimumFee: 1.3, forwardFee: { low: 10_000, med: 15_000, high: 20_000 } },
+        { finalityThreshold: 2000, minimumFee: 0, forwardFee: { low: 10_000, med: 15_000, high: 20_000 } },
+      ],
+      100_000_000n, // $100
+    );
+    expect(out.minFinalityThreshold).toBe(1000);
+    expect(out.protocolFeeUsdcRaw).toBe(13_000); // 1.3 bps of $100 = $0.013
+    expect(out.forwardFeeMedUsdcRaw).toBe(15_000);
+    expect(out.estimatedCctpFeeUsdcRaw).toBe(28_000);
+    // maxFee = ceil((13000 + 20000) * 1.2) = 39600
+    expect(out.maxFeeUsdcRaw).toBe(39_600);
+  });
+
+  it('parses Iris forward status and attestation payloads', () => {
+    expect(parseIrisForwardStatus({ messages: [] }).forwardState).toBe('PENDING');
+    expect(
+      parseIrisForwardStatus({
+        messages: [{ status: 'complete', forwardState: 'CONFIRMED', forwardTxHash: '0x' + 'aa'.repeat(32) }],
+      }),
+    ).toEqual({
+      indexed: true,
+      attestationStatus: 'complete',
+      forwardState: 'CONFIRMED',
+      forwardTxHash: '0x' + 'aa'.repeat(32),
+    });
+
+    expect(parseIrisAttestation({ messages: [{ status: 'pending_confirmations' }] })).toEqual({
+      ready: false,
+      status: 'pending_confirmations',
+    });
+    expect(
+      parseIrisAttestation({
+        messages: [{ status: 'complete', message: '0x1234', attestation: '0xabcd' }],
+      }),
+    ).toEqual({
+      ready: true,
+      status: 'complete',
+      messageHex: '0x1234',
+      attestationHex: '0xabcd',
+    });
+  });
+});

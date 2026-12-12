@@ -1,0 +1,45 @@
+{
+  "name": "basevault",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One-command serverless USDC deposit & withdrawal infrastructure for new apps — immutable Base vault, unified single-address multi-chain EVM deposits, CCTP v2 cross-chain settlement, and permissionless relayer DO.",
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "dev:web": "vite",
+    "dev:worker": "wrangler dev",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test:contracts": "forge test --root contracts -vvv",
+    "test:worker": "vitest run",
+    "test": "pnpm test:contracts && pnpm test:worker",
+    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "db:migrate:local": "wrangler d1 migrations apply basevault --local",
+    "db:migrate:remote": "wrangler d1 migrations apply basevault --remote",
+    "deploy": "pnpm build && wrangler deploy",
+    "bootstrap": "node scripts/bootstrap.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "hono": "4.13.21",
+    "lucide-react": "1.78.0",
+    "qrcode.react": "4.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261123.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.1",
+    "wrangler": "4.152.0"
+  }
+}

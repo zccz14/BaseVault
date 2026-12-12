@@ -1,0 +1,38 @@
+name: pr-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Foundry contract tests
+        run: pnpm test:contracts
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+      - name: Worker unit & real Anvil E2E tests
+        run: pnpm test:worker
+      - name: Build Web Console
+        run: pnpm build
+      - name: Apply D1 migrations on throwaway local database
+        run: pnpm db:migrate:local
