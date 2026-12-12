@@ -30,7 +30,7 @@ export default defineConfig({
       BASE_USDC_ADDRESS: bindings.text('0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'),
       BASE_EXPLORER_URL: bindings.text('https://basescan.org'),
 
-      // Deployed contract addresses (populated by `pnpm up` or manual deploy).
+      // Deployed contract addresses (populated by `pnpm launch` or manual deploy).
       // Leaving them empty keeps the Worker running in graceful unconfigured mode.
       BASE_VAULT_ADDRESS: bindings.text(''),
       DEPOSIT_ROUTER_ADDRESS: bindings.text(''),

@@ -71,10 +71,10 @@ BaseVault 的每一项工程设计，都直接对应创业团队最关心的收�
    用户余额与入金水表必须留在我们自己的本地数据库事务内。
 3. 基于 `.env.example` 帮我准备好 `.env`（严禁索取或写入冷钱包私钥，
    AUTHORITY_ADDRESS 与 COLD_TREASURY_ADDRESS 仅填公开 0x 地址），
-   方便我先跑 `pnpm up -- --testnet` 演练，再跑 `pnpm up` 上主网。
+   方便我先跑 `pnpm launch -- --testnet` 演练，再跑 `pnpm launch` 上主网。
 ```
 
-### 方式二：自己一条命令部署完毕（`pnpm up`）
+### 方式二：自己一条命令部署完毕（`pnpm launch`）
 
 提前准备好 **2 把分开的 EVM 钱包**（其余配置全部自动生成与编排）：
 
@@ -88,16 +88,16 @@ git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault && pnpm install
 
 # 1. Base Sepolia 测试网零成本演练（推荐先跑一遍）：
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --testnet
 
 # 2. 只先上 Base 主网（后续再开 Arbitrum / OP / Polygon 充值地址永不变）：
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 
 # 3. 完整主网（Base + Arbitrum + OP Mainnet + Polygon）：
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 ```
 
-`pnpm up` 全程零断点、可断点续跑：自动检测 Cloudflare 登录态（`cf auth login`）、预检各目标链 Gas、部署或跳过已部署的 3 个合约、自动查找或创建 Cloudflare D1 并执行迁移、`cf build` 并原子发布 Worker 与全部 Secrets，最后打印可直接接入业务的 `API_KEY` 与合约地址。
+`pnpm launch` 全程零断点、可断点续跑：自动检测 Cloudflare 登录态（`cf auth login`）、预检各目标链 Gas、部署或跳过已部署的 3 个合约、自动查找或创建 Cloudflare D1 并执行迁移、`cf build` 并原子发布 Worker 与全部 Secrets，最后打印可直接接入业务的 `API_KEY` 与合约地址。
 
 ---
 

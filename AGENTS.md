@@ -59,13 +59,13 @@ CREATE TABLE user_withdrawals (
 pnpm check
 
 # 2. Dry-run deployment on Base Sepolia testnet (recommended first step)
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --testnet
 
 # 3. Production deployment — Base mainnet only (add Arbitrum / OP / Polygon later without changing deposit addresses)
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 
 # 4. Production deployment — Base mainnet + Arbitrum / OP / Polygon
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 
 # 5. Zero-downtime cashier key rotation (does not change deposit addresses or redeploy contracts)
 AUTHORITY_KEY=0x... pnpm rotate-signer -- --generate
