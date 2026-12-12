@@ -1,75 +1,66 @@
 # Deployment & Operations Guide
 
-## 1. Pre-Deployment Checklist (What You Need Before Going Live)
+## 1. Fastest Path: One Command (`pnpm up`)
 
-### A. Two Role-Separated EVM Wallets (Never Reuse Keys)
+Prepare 2 separate EVM wallets:
+- **`WITHDRAW_SIGNER_KEY`** — Cashier wallet (**0 ETH**, high risk, immutable in `BaseVault`, keep offline backup).
+- **`RELAYER_ETH_KEY`** — Gas sponsor wallet (**zero contract privileges**, low risk, fund with `~$3` ETH on Base + `~$1–$2` native gas on each enabled spoke chain).
 
-BaseVault strictly separates **withdrawal signing authority** from **on-chain gas sponsorship**:
+Then run ONE command (inline env vars or `.env` copied from `.env.example`):
 
-| Wallet / Worker Secret | On-Chain Role | Gas Required | Risk Profile & Handling |
-| :--- | :--- | :---: | :--- |
-| **Cashier / Signer Wallet**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 withdrawal voucher signing only; never submits transactions | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls all vault outflows and **cannot be rotated** without deploying a new `BaseVault`. Generate locally/offline, store a cold backup securely, never commit to Git, and never reuse for any other purpose. |
-| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~0.002–0.005 ETH` (`~$2–$5`)<br>Each enabled spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter withdrawal recipients/amounts). Even if lost or leaked, worst-case impact is capped at the tiny gas balance inside this wallet, and you can hot-swap it anytime via `cf workers secrets update`. |
+```bash
+# Mainnet (Base + Arbitrum + OP + Polygon):
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
 
-- **Optional Contract Deployer Wallet (`DEPLOYER_KEY`)**: Only used once to broadcast the 3 contract deployments. Because none of the 3 contracts assign `msg.sender` any owner/admin privilege, omitting `DEPLOYER_KEY` simply uses `RELAYER_ETH_KEY` safely.
+# Base mainnet only (add Arbitrum / OP / Polygon later without changing deposit addresses):
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
 
-### B. Cloudflare Account, `cf` CLI & D1 Database
+# Base Sepolia testnet dry-run:
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+```
 
-- A [Cloudflare](https://dash.cloudflare.com/) account with Workers and D1 enabled (zero Durable Objects or Cron required).
-- Authenticate locally with the official Cloudflare CLI (`cf`):
-  ```bash
-  pnpm exec cf auth login
-  pnpm exec cf auth whoami
-  ```
-- Create your D1 database once and record its UUID:
-  ```bash
-  pnpm exec cf d1 create --name basevault
-  ```
-- For CI/CD deployments, create a Cloudflare API Token with Workers + D1 edit permissions and store `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in GitHub repository secrets.
+`pnpm up` automatically checks `cf auth login`, pre-flight checks gas on every target chain, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, patches `cloudflare.config.ts` + `package.json`, runs remote D1 migrations, builds (`cf build`), and deploys the Worker + secrets atomically (`cf deploy --prebuilt --secrets-file`).
 
-### C. Local Toolchain
-
-- Node.js 22+ (Node 24 recommended), `pnpm`
-- Foundry (`forge`, `cast`, `anvil`)
-
-### D. Optional App Integration Prep
-
-- Backend storage for `API_KEY` (Bearer token protecting `/api/v1/*` operational endpoints).
-- Optional HTTPS `WEBHOOK_URL` endpoint (configured in `cloudflare.config.ts`) + `WEBHOOK_SECRET` for HMAC-SHA256 verification.
+> **Note:** If you omit `WITHDRAW_SIGNER_KEY` / `RELAYER_ETH_KEY`, `pnpm up -- --generate-keys-only` can generate fresh wallets locally into `.basevault-bootstrap.json` (gitignored, mode `0600`). You can also set an optional one-time `DEPLOYER_KEY` if you want a separate wallet for contract deployment.
 
 ---
 
-## 2. Automated Bootstrap (Recommended)
+## 2. Wallet Risk Isolation Reference
+
+| Wallet / Worker Secret | On-Chain Role | Gas Required | Risk Profile & Handling |
+| :--- | :--- | :---: | :--- |
+| **Cashier / Signer Wallet**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 withdrawal voucher signing only; never submits transactions | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls all vault outflows and **cannot be rotated** without deploying a new `BaseVault`. Store an offline backup securely and never reuse. |
+| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter recipients/amounts). Worst-case loss is capped at the small gas balance inside this wallet; hot-swappable anytime via `cf workers secrets update`. |
+
+### Hot-Swapping the Gas Sponsor Relayer Key Anytime
 
 ```bash
-# 1. Generate both role-separated keys locally (.basevault-bootstrap.json, gitignored, mode 0600)
-pnpm bootstrap -- --generate-keys-only
-
-# 2. Back up WITHDRAW_SIGNER_KEY offline (keep at 0 ETH!)
-#    Fund RELAYER_ETH_ADDRESS with a small amount of native gas on target chain(s).
-
-# 3. Create D1 database via cf CLI
-pnpm exec cf d1 create --name basevault
-
-# 4. Deploy contracts + patch cloudflare.config.ts & package.json + migrate D1 + deploy Worker & secrets
-# Testnet (Base Sepolia):
-pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>
-
-# Mainnet (Base + Arbitrum + OP + Polygon):
-pnpm bootstrap -- --network mainnet --d1-id <YOUR_D1_UUID>
-
-# Or start Base-only and add spoke chains later without changing deposit addresses:
-pnpm bootstrap -- --network mainnet --base-only --d1-id <YOUR_D1_UUID>
+pnpm exec cf workers secrets update RELAYER_ETH_KEY \
+  --worker basevault \
+  --type secret_text \
+  --text "$NEW_RELAYER_ETH_KEY"
 ```
 
 ---
 
-## 3. Manual Step-by-Step Deployment
+## 3. Adding a New EVM Chain Later
+
+If you launched with `pnpm up -- --base-only` and later want Arbitrum, OP, Polygon, Ethereum, or Avalanche:
+
+1. Fund `RELAYER_ETH_KEY` with `~$1–$2` native gas on the new chain(s).
+2. Re-run `pnpm up` (it automatically detects `BaseVault` and Base's `DepositRouter` are already deployed, deploys `BaseVaultDepositRouter` to the exact same `CREATE2` address on the new chain(s), updates `DEPOSIT_ENABLED_RAILS`, and redeploys the Worker).
+
+Existing user deposit addresses remain 100% unchanged.
+
+---
+
+## 4. Manual Step-by-Step Deployment (Optional)
 
 ```bash
-# 1. Create a Cloudflare D1 database and put its UUID in cloudflare.config.ts (`DB: bindings.d1({ id: '...' })`)
-#    and package.json (`db:migrate` / `db:migrate:local`)
+# 1. Authenticate Cloudflare CLI & create a D1 database
+pnpm exec cf auth login
 pnpm exec cf d1 create --name basevault
+# Put the returned UUID into cloudflare.config.ts and package.json
 
 # 2. Deploy BaseVault on Base
 USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
@@ -77,7 +68,7 @@ WITHDRAW_SIGNER_ADDRESS=0x<SIGNER_ADDRESS> \
 forge script --root contracts script/DeployBaseVault.s.sol:DeployBaseVault \
   --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
 
-# 3. Deterministically deploy BaseVaultDepositRouter across Base + any desired EVM chains
+# 3. Deterministically deploy BaseVaultDepositRouter across Base + desired EVM chains
 for rpc in \
   https://mainnet.base.org \
   https://arb1.arbitrum.io/rpc \
@@ -100,29 +91,6 @@ pnpm db:migrate
 pnpm build
 pnpm exec cf deploy --prebuilt --secrets-file /path/to/secrets.json
 ```
-
-### Rotating the Gas Sponsor Relayer Key (Hot-Swap Anytime)
-
-Because `RELAYER_ETH_KEY` has zero contract privileges, you can rotate it at any time without touching any contract:
-
-```bash
-pnpm exec cf workers secrets update RELAYER_ETH_KEY \
-  --worker basevault \
-  --type secret_text \
-  --text "$NEW_RELAYER_ETH_KEY"
-```
-
----
-
-## 4. Adding a New EVM Chain Later
-
-If you launch with `DEPOSIT_ENABLED_RAILS: bindings.text('base-usdc')` and later want Arbitrum, OP, Polygon, Ethereum, or Avalanche:
-
-1. Run `DeployDepositRouter.s.sol` against the new chain's RPC using the **exact same `VAULT_ADDRESS` and `DEPLOY_SALT`**. It will land at the exact same `DEPOSIT_ROUTER_ADDRESS`.
-2. Add the rail (`arb-usdc`, `op-usdc`, `polygon-usdc`, `eth-usdc`, `avax-usdc`) to `DEPOSIT_ENABLED_RAILS` in `cloudflare.config.ts`.
-3. Fund `RELAYER_ETH_KEY` with `~$1–$2` of native gas on the new chain and redeploy (`pnpm deploy`).
-
-Existing user deposit addresses remain 100% unchanged.
 
 ---
 
