@@ -205,6 +205,20 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
     return { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' };
   }
 
+  async function waitWithdrawalConfirmed(id: string, env: Env): Promise<{ status: string; tx_hash: string | null }> {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await app.request(
+        `http://localhost/api/v1/withdrawals/${encodeURIComponent(id)}/refresh`,
+        { method: 'POST', headers: authedHeaders() },
+        env,
+      );
+      const data = (await res.json()) as { withdrawal: { status: string; tx_hash: string | null } };
+      if (data.withdrawal.status === 'confirmed') return data.withdrawal;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Withdrawal ${id} did not confirm in time`);
+  }
+
   it('enforces Bearer authentication and serves public health/reserve unauthenticated', async () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);
@@ -305,8 +319,12 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
         withdrawal: { status: string; tx_hash: string; withdraw_id_hex: string };
       };
       expect(w1Json.idempotent_replay).toBe(false);
-      expect(w1Json.withdrawal.status).toBe('confirmed');
-      expect(w1Json.withdrawal.tx_hash).toMatch(/^0x[0-9a-f]{64}$/);
+      const w1Confirmed =
+        w1Json.withdrawal.status === 'confirmed'
+          ? w1Json.withdrawal
+          : await waitWithdrawalConfirmed('wd-order-001', env);
+      expect(w1Confirmed.status).toBe('confirmed');
+      expect(w1Confirmed.tx_hash).toMatch(/^0x[0-9a-f]{64}$/);
       expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_000_000n);
       expect(await rpc.getErc20Balance(mockUsdc, vaultAddress)).toBe(4_000_000n);
 
@@ -355,7 +373,9 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
       expect(tickRes.status).toBe(200);
       const tickJson = (await tickRes.json()) as { withdrawals_processed: number; pending_withdrawals: number };
       expect(tickJson.withdrawals_processed).toBe(1);
-      expect(tickJson.pending_withdrawals).toBe(0);
+      if (tickJson.pending_withdrawals > 0) {
+        await waitWithdrawalConfirmed('wd-order-async', env);
+      }
       expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_500_000n);
 
       // 6. Idempotency: repeating the exact same `id` returns HTTP 200 and same voucher; mutating params returns 409
@@ -526,13 +546,17 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
         triggered: boolean;
         reason: string;
         drain_amount_raw: number;
-        withdrawal: { kind: string; status: string } | null;
+        withdrawal: { id: string; kind: string; status: string } | null;
       };
       expect(rebalJson.triggered).toBe(true);
       expect(rebalJson.reason).toBe('rebalanced');
       expect(rebalJson.drain_amount_raw).toBe(6_000_000);
       expect(rebalJson.withdrawal?.kind).toBe('rebalance');
-      expect(rebalJson.withdrawal?.status).toBe('confirmed');
+      expect(['submitted', 'confirmed']).toContain(rebalJson.withdrawal?.status);
+      if (rebalJson.withdrawal && rebalJson.withdrawal.status !== 'confirmed') {
+        const settled = await waitWithdrawalConfirmed(rebalJson.withdrawal.id, oldEnv);
+        expect(settled.status).toBe('confirmed');
+      }
       expect(await rpc.getErc20Balance(mockUsdc, COLD_TREASURY_ADDR)).toBe(6_000_000n);
       expect(await rpc.getErc20Balance(mockUsdc, isoVault)).toBe(2_000_000n);
 
@@ -663,12 +687,8 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
         newEnv,
       );
       expect(tickAfter.status).toBe(200);
-      const settledW = await app.request(
-        'http://localhost/api/v1/withdrawals/wd-during-rotation',
-        { headers: authedHeaders() },
-        newEnv,
-      );
-      expect(((await settledW.json()) as { withdrawal: { status: string } }).withdrawal.status).toBe('confirmed');
+      const settledW = await waitWithdrawalConfirmed('wd-during-rotation', newEnv);
+      expect(settledW.status).toBe('confirmed');
 
       // Final reserve conservation check: $8 in - $1 user out = $7 expected == $1 hot + $6 cold (delta = 0)!
       const finalResv = await app.request('http://localhost/api/v1/reserve', {}, newEnv);
