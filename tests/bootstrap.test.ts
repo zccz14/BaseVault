@@ -15,7 +15,7 @@ const CF_CONFIG_PATH = fileURLToPath(new URL('../cloudflare.config.ts', import.m
 const KEY_A = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const KEY_B = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
 
-describe('bootstrap (pnpm up) helpers', () => {
+describe('bootstrap (pnpm launch) helpers', () => {
   it('parses .env files with comments, blank lines, and optional quotes', () => {
     const parsed = parseDotEnv(`
       # comment
@@ -48,6 +48,12 @@ describe('bootstrap (pnpm up) helpers', () => {
     expect(parseD1UuidFromOutput(JSON.stringify([{ name: 'other', uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, { name: 'basevault', uuid }]), 'basevault')).toBe(uuid);
     expect(parseD1UuidFromOutput(JSON.stringify({ result: { name: 'basevault', uuid } }), 'basevault')).toBe(uuid);
     expect(parseD1UuidFromOutput(`Created D1 database basevault (${uuid})`, 'basevault')).toBe(uuid);
+    const realCfList = `result_info: {"count":2,"page":1,"per_page":100,"total_count":2}
+[
+  {"uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "basevault-staging"},
+  {"uuid": "${uuid}", "name": "basevault"}
+]`;
+    expect(parseD1UuidFromOutput(realCfList, 'basevault')).toBe(uuid);
   });
 
   it('patches all expected bindings.text vars in cloudflare.config.ts', () => {

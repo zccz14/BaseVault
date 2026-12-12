@@ -816,12 +816,12 @@ export function App() {
                 </div>
               </div>
               <p className="mt-3 text-xs text-zinc-400">
-                Everything else (Cloudflare login, D1 creation & migration, contract deploy/resume, and secret upload) is handled automatically by <code className="text-zinc-200">pnpm up</code>.
+                Everything else (Cloudflare login, D1 creation & migration, contract deploy/resume, and secret upload) is handled automatically by <code className="text-zinc-200">pnpm launch</code>.
               </p>
             </section>
 
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
-              <h2 className="text-base font-semibold">1. One-Command Deploy (pnpm up)</h2>
+              <h2 className="text-base font-semibold">1. One-Command Deploy (pnpm launch)</h2>
               <p className="mt-1 text-xs text-zinc-400">
                 Auto-handles Cloudflare login, gas pre-flight check, 3-contract deploy/resume, D1 creation + migration, build, and secret upload in one shot.
               </p>
@@ -829,11 +829,11 @@ export function App() {
 cd BaseVault && pnpm install
 
 # Pass your 2 wallets (or put them in .env) and deploy everything in ONE command:
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 
 # Base-only mainnet or Base Sepolia testnet dry-run:
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet`}</pre>
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --testnet`}</pre>
             </section>
 
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">

@@ -16,7 +16,7 @@ interface Vm {
  *   VAULT_ADDRESS=0x... \
  *   DEPOSIT_ROUTER_ADDRESS=0x... \
  *   TOKEN_MESSENGER_V2_ADDRESS=0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d \
- *   forge script --root contracts script/DeployCctpRouter.s.sol:DeployCctpRouter \
+ *   forge script --root contracts contracts/script/DeployCctpRouter.s.sol:DeployCctpRouter \
  *     --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
  */
 contract DeployCctpRouter {

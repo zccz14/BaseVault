@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Zero-breakpoint one-command BaseVault deployment (`pnpm up`).
+ * Zero-breakpoint one-command BaseVault deployment (`pnpm launch`).
  *
  * Prepare 2 wallets (`WITHDRAW_SIGNER_KEY` with 0 ETH + `RELAYER_ETH_KEY` with small gas),
  * pass them via environment variables or `.env`, and run ONE command:
  *
- *   WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
- *   pnpm up -- --base-only
- *   pnpm up -- --testnet
+ *   WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
+ *   pnpm launch -- --base-only
+ *   pnpm launch -- --testnet
  *
  * Everything else happens automatically in one resumable run:
  *   1. Loads `.env` / env vars / `.basevault-bootstrap.json` (auto-generates API_KEY & WEBHOOK_SECRET)
@@ -99,7 +99,8 @@ export function evmAddressFromKey(privHex) {
 }
 
 export function parseD1UuidFromOutput(raw, dbName) {
-  const trimmed = raw.trim();
+  // Strip cf CLI leading metadata line (e.g. `result_info: {"count":1,...}`) before parsing the JSON payload.
+  const trimmed = raw.replace(/^result_info:.*\r?\n/m, '').trim();
   const start = trimmed.search(/[\[{]/);
   if (start !== -1) {
     try {
@@ -196,12 +197,12 @@ function parseArgs(argv) {
     else if (a === '--skip-deploy-worker') args.skipWorker = true;
     else if (a === '--base-only') args.baseOnly = true;
     else if (a === '--help' || a === '-h') {
-      console.log(`BaseVault One-Command Deploy (pnpm up)
+      console.log(`BaseVault One-Command Deploy (pnpm launch)
 
 Quickest usage:
-  WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
-  pnpm up -- --base-only     # Base mainnet only (add Arbitrum/OP/Polygon later without changing addresses)
-  pnpm up -- --testnet       # Base Sepolia testnet dry-run
+  WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
+  pnpm launch -- --base-only     # Base mainnet only (add Arbitrum/OP/Polygon later without changing addresses)
+  pnpm launch -- --testnet       # Base Sepolia testnet dry-run
 
 Options:
   --mainnet                  Deploy to Base mainnet + Arbitrum / OP / Polygon (default)
@@ -222,9 +223,9 @@ Options:
 function runForgeScript(scriptTarget, rpcUrl, privateKey, extraEnv) {
   return execFileSync(
     'forge',
-    ['script', '--root', 'contracts', scriptTarget, '--rpc-url', rpcUrl, '--private-key', privateKey, '--broadcast'],
+    ['script', scriptTarget, '--rpc-url', rpcUrl, '--private-key', privateKey, '--broadcast'],
     {
-      cwd: ROOT,
+      cwd: resolve(ROOT, 'contracts'),
       env: { ...process.env, ...extraEnv },
       encoding: 'utf8',
     },
@@ -362,7 +363,7 @@ async function main() {
 
   if (args.keysOnly) {
     console.log(`\nSaved wallets to ${STATE_FILE} (mode 0600, gitignored).`);
-    console.log(`Fund ${state.keys.relayerEthAddress} with small gas, then run: pnpm up`);
+    console.log(`Fund ${state.keys.relayerEthAddress} with small gas, then run: pnpm launch`);
     return;
   }
 
@@ -390,7 +391,7 @@ async function main() {
       console.error(`\nMissing gas on: ${names}`);
       console.error(`Send a small amount of native gas to ${deployerAddress} and re-run the exact same command.`);
       if (args.network === 'mainnet' && !args.baseOnly && !emptyChains.some((c) => c.rail === 'base-usdc')) {
-        console.error('Tip: Base already has gas — run `pnpm up -- --base-only` to launch on Base now and add spoke chains later.');
+        console.error('Tip: Base already has gas — run `pnpm launch -- --base-only` to launch on Base now and add spoke chains later.');
       }
       process.exit(1);
     }

@@ -19,8 +19,8 @@
     "db:migrate": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --dir migrations",
     "deploy": "pnpm build && cf deploy --prebuilt",
     "bootstrap": "node scripts/bootstrap.mjs",
-    "up": "node scripts/bootstrap.mjs",
-    "rotate-signer": "node scripts/rotate-signer.mjs"
+    "rotate-signer": "node scripts/rotate-signer.mjs",
+    "launch": "node scripts/bootstrap.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

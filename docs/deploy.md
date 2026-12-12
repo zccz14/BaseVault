@@ -1,6 +1,6 @@
 # Deployment & Operations Guide
 
-## 1. Fastest Path: One Command (`pnpm up`)
+## 1. Fastest Path: One Command (`pnpm launch`)
 
 Prepare 2 separate EVM wallets:
 - **`WITHDRAW_SIGNER_KEY`** — Cashier wallet (**0 ETH**, rotatable zero-downtime via `pnpm rotate-signer`, keep offline backup).
@@ -14,18 +14,18 @@ Then run ONE command (inline env vars or `.env` copied from `.env.example`):
 
 ```bash
 # Mainnet (Base + Arbitrum + OP + Polygon):
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 
 # Base mainnet only (add Arbitrum / OP / Polygon later without changing deposit addresses):
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 
 # Base Sepolia testnet dry-run:
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --testnet
 ```
 
-`pnpm up` automatically checks `cf auth login`, pre-flight checks gas on every target chain, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, patches `cloudflare.config.ts` + `package.json`, runs remote D1 migrations, builds (`cf build`), and deploys the Worker + secrets atomically (`cf deploy --prebuilt --secrets-file`).
+`pnpm launch` automatically checks `cf auth login`, pre-flight checks gas on every target chain, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, patches `cloudflare.config.ts` + `package.json`, runs remote D1 migrations, builds (`cf build`), and deploys the Worker + secrets atomically (`cf deploy --prebuilt --secrets-file`).
 
-> **Note:** If you omit `WITHDRAW_SIGNER_KEY` / `RELAYER_ETH_KEY`, `pnpm up -- --generate-keys-only` can generate fresh wallets locally into `.basevault-bootstrap.json` (gitignored, mode `0600`). You can also set an optional one-time `DEPLOYER_KEY` if you want a separate wallet for contract deployment.
+> **Note:** If you omit `WITHDRAW_SIGNER_KEY` / `RELAYER_ETH_KEY`, `pnpm launch -- --generate-keys-only` can generate fresh wallets locally into `.basevault-bootstrap.json` (gitignored, mode `0600`). You can also set an optional one-time `DEPLOYER_KEY` if you want a separate wallet for contract deployment.
 
 ---
 
@@ -66,10 +66,10 @@ pnpm exec cf workers secrets update RELAYER_ETH_KEY \
 
 ## 3. Adding a New EVM Chain Later
 
-If you launched with `pnpm up -- --base-only` and later want Arbitrum, OP, Polygon, Ethereum, or Avalanche:
+If you launched with `pnpm launch -- --base-only` and later want Arbitrum, OP, Polygon, Ethereum, or Avalanche:
 
 1. Fund `RELAYER_ETH_KEY` with `~$1–$2` native gas on the new chain(s).
-2. Re-run `pnpm up` (it automatically detects `BaseVault` and Base's `DepositRouter` are already deployed, deploys `BaseVaultDepositRouter` to the exact same `CREATE2` address on the new chain(s), updates `DEPOSIT_ENABLED_RAILS`, and redeploys the Worker).
+2. Re-run `pnpm launch` (it automatically detects `BaseVault` and Base's `DepositRouter` are already deployed, deploys `BaseVaultDepositRouter` to the exact same `CREATE2` address on the new chain(s), updates `DEPOSIT_ENABLED_RAILS`, and redeploys the Worker).
 
 Existing user deposit addresses remain 100% unchanged.
 
@@ -87,7 +87,7 @@ pnpm exec cf d1 create --name basevault
 USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
 WITHDRAW_SIGNER_ADDRESS=0x<SIGNER_ADDRESS> \
 AUTHORITY_ADDRESS=0x<OPTIONAL_COLD_AUTHORITY_ADDRESS> \
-forge script --root contracts script/DeployBaseVault.s.sol:DeployBaseVault \
+forge script --root contracts contracts/script/DeployBaseVault.s.sol:DeployBaseVault \
   --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
 
 # 3. Deterministically deploy BaseVaultDepositRouter across Base + desired EVM chains
@@ -97,7 +97,7 @@ for rpc in \
   https://mainnet.optimism.io \
   https://polygon-bor-rpc.publicnode.com; do
   VAULT_ADDRESS=0x<BASE_VAULT_ADDRESS> \
-  forge script --root contracts script/DeployDepositRouter.s.sol:DeployDepositRouter \
+  forge script --root contracts contracts/script/DeployDepositRouter.s.sol:DeployDepositRouter \
     --rpc-url "$rpc" --private-key "$DEPLOYER_KEY" --broadcast
 done
 
@@ -105,7 +105,7 @@ done
 VAULT_ADDRESS=0x<BASE_VAULT_ADDRESS> \
 DEPOSIT_ROUTER_ADDRESS=0x<DEPOSIT_ROUTER_ADDRESS> \
 TOKEN_MESSENGER_V2_ADDRESS=0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d \
-forge script --root contracts script/DeployCctpRouter.s.sol:DeployCctpRouter \
+forge script --root contracts contracts/script/DeployCctpRouter.s.sol:DeployCctpRouter \
   --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
 
 # 5. Update contract addresses in cloudflare.config.ts, migrate D1, build, and deploy with secrets

@@ -71,10 +71,10 @@ Clone https://github.com/zccz14/BaseVault and read AGENTS.md.
    and keep user balances + deposit watermarks inside our existing local DB transactions.
 3. Prepare `.env` from `.env.example` (do NOT ask for or store cold-wallet private keys;
    leave AUTHORITY_ADDRESS and COLD_TREASURY_ADDRESS as public 0x addresses only)
-   so I can run `pnpm up -- --testnet` first and then `pnpm up` for mainnet.
+   so I can run `pnpm launch -- --testnet` first and then `pnpm launch` for mainnet.
 ```
 
-### Option B — Deploy Yourself in One Command (`pnpm up`)
+### Option B — Deploy Yourself in One Command (`pnpm launch`)
 
 Prepare **2 separate EVM wallets** (just private keys — nothing else to configure upfront):
 
@@ -88,16 +88,16 @@ git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault && pnpm install
 
 # Base Sepolia testnet dry-run (recommended first check):
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --testnet
 
 # Base mainnet only (add Arbitrum / OP / Polygon later with zero deposit address changes):
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 
 # Full mainnet (Base + Arbitrum + OP Mainnet + Polygon):
-WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 ```
 
-`pnpm up` completes everything in one resumable run: checks Cloudflare authentication (`cf auth login`), verifies gas balances before spending, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, applies D1 migrations, builds (`cf build`), deploys the Worker + secrets atomically (`cf deploy`), and prints your live `API_KEY` and contract addresses.
+`pnpm launch` completes everything in one resumable run: checks Cloudflare authentication (`cf auth login`), verifies gas balances before spending, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, applies D1 migrations, builds (`cf build`), deploys the Worker + secrets atomically (`cf deploy`), and prints your live `API_KEY` and contract addresses.
 
 ---
 

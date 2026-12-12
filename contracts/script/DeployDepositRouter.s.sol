@@ -20,7 +20,7 @@ interface Vm {
  *
  * Usage:
  *   VAULT_ADDRESS=0x... \
- *   forge script --root contracts script/DeployDepositRouter.s.sol:DeployDepositRouter \
+ *   forge script --root contracts contracts/script/DeployDepositRouter.s.sol:DeployDepositRouter \
  *     --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
  */
 contract DeployDepositRouter {
