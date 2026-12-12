@@ -765,23 +765,24 @@ export function App() {
                 </div>
               </div>
               <p className="mt-3 text-xs text-zinc-400">
-                Also prepare: Node.js 22+, pnpm, Foundry (<code className="text-zinc-200">forge</code>/<code className="text-zinc-200">anvil</code>), and a Cloudflare account logged in via <code className="text-zinc-200">pnpm exec cf auth login</code> + one D1 database (<code className="text-zinc-200">pnpm exec cf d1 create --name basevault</code>).
+                Everything else (Cloudflare login, D1 creation & migration, contract deploy/resume, and secret upload) is handled automatically by <code className="text-zinc-200">pnpm up</code>.
               </p>
             </section>
 
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
-              <h2 className="text-base font-semibold">1. One-Command Bootstrap (cf CLI + Foundry)</h2>
+              <h2 className="text-base font-semibold">1. One-Command Deploy (pnpm up)</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Auto-handles Cloudflare login, gas pre-flight check, 3-contract deploy/resume, D1 creation + migration, build, and secret upload in one shot.
+              </p>
               <pre className="mt-3 overflow-x-auto rounded-lg bg-zinc-950 p-4 text-xs text-zinc-200">{`git clone https://github.com/zccz14/BaseVault.git
 cd BaseVault && pnpm install
 
-# Generate role-separated keys locally & create Cloudflare D1 via cf CLI
-pnpm bootstrap -- --generate-keys-only
-pnpm exec cf auth login
-pnpm exec cf d1 create --name basevault
+# Pass your 2 wallets (or put them in .env) and deploy everything in ONE command:
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up
 
-# Testnet dry-run (Base Sepolia) or Mainnet (Base + Arbitrum + OP + Polygon)
-pnpm bootstrap -- --network base-sepolia --d1-id <YOUR_D1_UUID>
-pnpm bootstrap -- --network mainnet --d1-id <YOUR_D1_UUID>`}</pre>
+# Base-only mainnet or Base Sepolia testnet dry-run:
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --base-only
+WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet`}</pre>
             </section>
 
             <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
