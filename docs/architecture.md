@@ -1,10 +1,10 @@
 # Architecture & Trust Boundary
 
-## 1. The Explicit Trust Exception (`WITHDRAW_SIGNER_KEY`)
+## 1. The Explicit Trust Exception (`WITHDRAW_SIGNER_KEY`) & Two-Layer Defense
 
-BaseVault contracts contain **no `owner`, `guardian`, `pause`, `setSigner`, `adminWithdraw`, or upgrade proxy**. All contract parameters (`USDC`, `SIGNER`, `BASE_VAULT`, `DEPOSIT_ROUTER`, `TOKEN_MESSENGER`) are `immutable`.
+BaseVault contracts remain **non-upgradeable with zero `pause`, `guardian`, `adminWithdraw`, or on-chain rate-limiter state machines**. All contract wiring (`USDC`, `BASE_VAULT`, `DEPOSIT_ROUTER`, `TOKEN_MESSENGER`) is `immutable`.
 
-At the same time, BaseVault is completely transparent about the one trust boundary that cannot be eliminated without destroying UX: **`WITHDRAW_SIGNER_KEY`** (corresponding to the immutable on-chain `SIGNER` address).
+At the same time, BaseVault is completely transparent about the one trust boundary that cannot be eliminated without destroying UX: **`WITHDRAW_SIGNER_KEY`** (corresponding to the on-chain `BaseVault.signer()` address).
 
 ### Why This Exception Exists (The Impossible Trilemma)
 
@@ -14,20 +14,25 @@ An application payment rail cannot simultaneously achieve all three of:
 2. **Off-chain business metering** — users spend inside the app's local DB transaction without paying on-chain gas per request/order.
 3. **100% trustless withdrawal accounting on-chain** — the contract independently knows every user's exact spendable balance even if the backend is completely compromised.
 
-Because off-chain spending is invisible to the chain, `BaseVault.withdraw` authorizes payouts using EIP-712 signatures from `SIGNER`. Rather than adding complex on-chain rate-limiters, pause backdoors, or payment-channel watchtowers (which expand the contract attack surface and introduce new bugs), BaseVault minimizes risk by:
+Because off-chain spending is invisible to the chain, `BaseVault.withdraw` authorizes payouts using EIP-712 signatures from `signer`. Rather than bloating contracts with pause backdoors or complex on-chain rate-limiting queues, BaseVault minimizes risk with **two minimal, orthogonal defenses**:
 
-- Keeping all three contracts tiny, immutable, and auditable (~390 lines total).
-- Exposing live public proof-of-reserves at `GET /api/v1/reserve` (`BaseVault balance + unswept + in-flight CCTP` vs `observed deposits - issued withdrawals`).
-- Isolating `RELAYER_ETH_KEY` (zero contract privileges, hot-swappable) from `WITHDRAW_SIGNER_KEY` (no ETH needed, offline-backed-up).
-- Recommending apps keep hot vault float bounded (e.g. periodic treasury sweeps or user auto-withdraw thresholds).
+1. **Zero-Downtime Cashier Rotation (`BaseVault.signer` + `authority`)**:
+   - `authority` holds **only one permission**: calling `rotateSigner(newSigner, newAuthority)` or gasless EIP-712 `rotateSignerBySig(newSigner, newAuthority, nonce, sig)` to replace `signer` (and optionally transfer `authority`). It cannot withdraw funds, pause, or upgrade the vault.
+   - Defaults to `authority = initialSigner` (keeping the 2-wallet setup effortless; rotating in 2-wallet mode atomically swaps BOTH `signer` and `authority` to the new key in 1 gasless tx via `pnpm rotate-signer`), or can be set to an offline hardware wallet / Safe public address (`AUTHORITY_ADDRESS`) so a leaked hot signer can never lock you out.
+   - `BaseVaultCctpRouter` reads `VAULT.signer()` dynamically, and all user `CREATE2` deposit addresses depend only on `BaseVaultDepositRouter` + `slot`, so rotating `signer` requires **zero contract redeployments and zero deposit-address changes**.
+2. **Hot/Cold Treasury Float Cap (`COLD_TREASURY_ADDRESS` + `HOT_FLOAT_MAX_RAW` / `HOT_FLOAT_TARGET_RAW`)**:
+   - Because an attacker with a leaked `WITHDRAW_SIGNER_KEY` can drain the hot vault in 1 Base block (~2 seconds), you can configure a **public cold wallet / Safe address** on Base (zero cold private key on the server).
+   - Whenever Base hot exposure (`BaseVault USDC + Base unswept deposit slots`) exceeds `HOT_FLOAT_MAX_RAW`, excess USDC automatically drains down to `HOT_FLOAT_TARGET_RAW` into `COLD_TREASURY_ADDRESS` (recorded as `withdrawals.kind = 'rebalance'`).
+   - Topping up the hot vault from cold storage is a plain ERC-20 `USDC.transfer(BASE_VAULT, amount)`.
+   - Live public proof-of-reserves at `GET /api/v1/reserve` sums `BaseVault + unswept + in-flight CCTP + Cold Treasury` against `observed deposits - user withdrawals`, keeping conservation delta exact (`0`) across hot/cold moves.
 
-## 2. Why Deposit Addresses Never Change When Adding New Chains
+## 2. Why Deposit Addresses Never Change When Adding New Chains or Rotating Signers
 
 `BaseVaultDepositRouter` takes only `address baseVault` in its constructor. Deploying via Nick's Factory (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) with the same `VAULT_ADDRESS` and `DEPLOY_SALT` produces the exact same router address on every EVM chain.
 
 `UniversalSweeper` has **zero constructor arguments**, so its `SWEEPER_INIT_CODE_HASH` (`0x80bd2bb51c83921cc009a64568d42df6ed59b609b7bbc08a75bc3b00345c790a`) is byte-identical across all EVM chains.
 
-Therefore, starting on Base alone and deploying `BaseVaultDepositRouter` onto Arbitrum, OP, Polygon, Ethereum, or Avalanche months later preserves every existing user's `0x...` deposit address with zero migration.
+Therefore, starting on Base alone and deploying `BaseVaultDepositRouter` onto Arbitrum, OP, Polygon, Ethereum, or Avalanche months later — or rotating `BaseVault.signer` via `pnpm rotate-signer` — preserves every existing user's `0x...` deposit address with zero migration.
 
 ## 3. Spoke → Base 0-Fee CCTP Standard Sweeps
 

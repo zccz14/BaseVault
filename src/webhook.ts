@@ -11,7 +11,8 @@ import { logError } from './log';
 export type WebhookEventType =
   | 'deposit.synced'
   | 'withdrawal.confirmed'
-  | 'withdrawal.forward_failed';
+  | 'withdrawal.forward_failed'
+  | 'treasury.rebalanced';
 
 const encoder = new TextEncoder();
 

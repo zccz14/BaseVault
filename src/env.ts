@@ -51,6 +51,12 @@ export type Env = {
 
   // Threshold (in raw 6-decimal USDC) above which sync triggers an async background sweep
   AUTO_SWEEP_THRESHOLD_RAW?: string;
+
+  // Optional hot/cold treasury float cap: when Base hot exposure exceeds HOT_FLOAT_MAX_RAW,
+  // excess USDC is drained down to HOT_FLOAT_TARGET_RAW into COLD_TREASURY_ADDRESS (public address only).
+  COLD_TREASURY_ADDRESS?: string;
+  HOT_FLOAT_MAX_RAW?: string;
+  HOT_FLOAT_TARGET_RAW?: string;
 };
 
 export type ResolvedDepositRail = {
@@ -87,6 +93,10 @@ export type VaultConfig = {
   cctpEnabled: boolean;
   depositRails: ResolvedDepositRail[];
   autoSweepThresholdRaw: bigint;
+  coldTreasuryAddress: string | null;
+  hotFloatMaxRaw: bigint | null;
+  hotFloatTargetRaw: bigint | null;
+  hotColdCapEnabled: boolean;
   webhookUrl: string | null;
 };
 
@@ -109,12 +119,19 @@ const DEFAULT_BASE_SEPOLIA_RPC_URLS = [
 ];
 
 const DEFAULT_AUTO_SWEEP_THRESHOLD_RAW = 50_000_000n; // $50.00
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 function parseCsv(raw: string | undefined): string[] {
   return (raw ?? '')
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+}
+
+function parseOptionalNonNegativeBigInt(raw: string | undefined): bigint | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
+  return BigInt(trimmed);
 }
 
 export function vaultConfig(env: Env): VaultConfig {
@@ -214,12 +231,29 @@ export function vaultConfig(env: Env): VaultConfig {
       ? BigInt(thresholdRaw)
       : DEFAULT_AUTO_SWEEP_THRESHOLD_RAW;
 
+  const rawColdTreasury = (env.COLD_TREASURY_ADDRESS ?? '').trim();
+  const parsedCold = isValidEvmAddress(rawColdTreasury) ? checksumAddress(rawColdTreasury) : null;
+  const coldTreasuryAddress =
+    parsedCold && parsedCold !== ZERO_ADDRESS && parsedCold !== vaultAddress ? parsedCold : null;
+
+  const parsedMax = parseOptionalNonNegativeBigInt(env.HOT_FLOAT_MAX_RAW);
+  const hotFloatMaxRaw = coldTreasuryAddress && parsedMax !== null && parsedMax > 0n ? parsedMax : null;
+
+  const parsedTarget = parseOptionalNonNegativeBigInt(env.HOT_FLOAT_TARGET_RAW);
+  const hotFloatTargetRaw =
+    hotFloatMaxRaw !== null
+      ? parsedTarget !== null && parsedTarget < hotFloatMaxRaw
+        ? parsedTarget
+        : hotFloatMaxRaw / 2n
+      : null;
+
   const webhookUrl = (env.WEBHOOK_URL ?? '').trim() || null;
 
   const enabled = vaultAddress !== null && depositRouterAddress !== null;
   const withdrawSigningEnabled = enabled && Boolean(env.WITHDRAW_SIGNER_KEY?.trim());
   const relayEnabled = withdrawSigningEnabled && Boolean(env.RELAYER_ETH_KEY?.trim());
   const cctpEnabled = enabled && cctpRouterAddress !== null;
+  const hotColdCapEnabled = enabled && coldTreasuryAddress !== null && hotFloatMaxRaw !== null;
 
   return {
     enabled,
@@ -242,6 +276,10 @@ export function vaultConfig(env: Env): VaultConfig {
     cctpEnabled,
     depositRails,
     autoSweepThresholdRaw,
+    coldTreasuryAddress,
+    hotFloatMaxRaw,
+    hotFloatTargetRaw,
+    hotColdCapEnabled,
     webhookUrl,
   };
 }

@@ -35,6 +35,7 @@ export { BASE_USDC_RAIL };
 const ZERO_EVM_ADDRESS = '0x0000000000000000000000000000000000000000';
 const MAX_SAFE_USDC_RAW = BigInt(Number.MAX_SAFE_INTEGER);
 
+export type WithdrawalKind = 'user' | 'rebalance';
 export type WithdrawalMode = 'relay' | 'self';
 export type WithdrawalStatus = 'pending' | 'submitted' | 'confirmed' | 'self_claim' | 'failed';
 
@@ -50,6 +51,7 @@ export type DepositSlotRow = {
 
 export type WithdrawalRow = {
   id: string;
+  kind: WithdrawalKind;
   withdraw_id_hex: string;
   rail: string;
   mode: WithdrawalMode;
@@ -132,8 +134,10 @@ export type CctpWithdrawalQuote = {
 export type ReserveSnapshot = {
   total_observed_deposits_raw: number;
   total_issued_withdrawals_raw: number;
+  total_rebalanced_to_cold_raw: number;
   expected_onchain_usdc_raw: number;
   total_unswept_usdc_raw: number;
+  base_unswept_usdc_raw: number;
   in_flight_cctp_usdc_raw: number;
   tracked_slot_rails: number;
   withdrawal_counts: {
@@ -658,11 +662,11 @@ export async function createWithdrawal(
 
   const insert = await env.DB.prepare(
     `INSERT OR IGNORE INTO withdrawals
-       (id, withdraw_id_hex, rail, mode, recipient, amount_usdc_raw, voucher_sig,
+       (id, kind, withdraw_id_hex, rail, mode, recipient, amount_usdc_raw, voucher_sig,
         status, tx_hash, last_error,
         cctp_salt_hex, cctp_dest_domain, cctp_max_fee_raw, cctp_min_finality, cctp_hook_data,
         cctp_dest_tx_hash, cctp_forward_state, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+     VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
   )
     .bind(
       id,
@@ -699,6 +703,7 @@ export async function createWithdrawal(
 
   const row: WithdrawalRow = {
     id,
+    kind: 'user',
     withdraw_id_hex: withdrawIdHex,
     rail: spec.rail,
     mode,
@@ -789,16 +794,19 @@ export async function getReserveSnapshot(env: Env): Promise<ReserveSnapshot> {
       `SELECT
          COALESCE(SUM(observed_cumulative_raw), 0) AS total_observed_deposits_raw,
          COALESCE(SUM(unswept_usdc_raw), 0) AS total_unswept_usdc_raw,
+         COALESCE(SUM(CASE WHEN rail = 'base-usdc' THEN unswept_usdc_raw ELSE 0 END), 0) AS base_unswept_usdc_raw,
          COUNT(*) AS tracked_slot_rails
        FROM deposit_slots`,
     ).first<{
       total_observed_deposits_raw: number;
       total_unswept_usdc_raw: number;
+      base_unswept_usdc_raw: number;
       tracked_slot_rails: number;
     }>(),
     env.DB.prepare(
       `SELECT
-         COALESCE(SUM(amount_usdc_raw), 0) AS total_issued_withdrawals_raw,
+         COALESCE(SUM(CASE WHEN kind = 'user' THEN amount_usdc_raw ELSE 0 END), 0) AS total_issued_withdrawals_raw,
+         COALESCE(SUM(CASE WHEN kind = 'rebalance' AND status = 'confirmed' THEN amount_usdc_raw ELSE 0 END), 0) AS total_rebalanced_to_cold_raw,
          COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
          COALESCE(SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END), 0) AS submitted_count,
          COALESCE(SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END), 0) AS confirmed_count,
@@ -807,6 +815,7 @@ export async function getReserveSnapshot(env: Env): Promise<ReserveSnapshot> {
        FROM withdrawals`,
     ).first<{
       total_issued_withdrawals_raw: number;
+      total_rebalanced_to_cold_raw: number;
       pending_count: number;
       submitted_count: number;
       confirmed_count: number;
@@ -826,8 +835,10 @@ export async function getReserveSnapshot(env: Env): Promise<ReserveSnapshot> {
   return {
     total_observed_deposits_raw: totalDeposits,
     total_issued_withdrawals_raw: totalWithdrawals,
+    total_rebalanced_to_cold_raw: wRow?.total_rebalanced_to_cold_raw ?? 0,
     expected_onchain_usdc_raw: Math.max(0, totalDeposits - totalWithdrawals),
     total_unswept_usdc_raw: slotRow?.total_unswept_usdc_raw ?? 0,
+    base_unswept_usdc_raw: slotRow?.base_unswept_usdc_raw ?? 0,
     in_flight_cctp_usdc_raw: sweepRow?.in_flight_cctp_usdc_raw ?? 0,
     tracked_slot_rails: slotRow?.tracked_slot_rails ?? 0,
     withdrawal_counts: {

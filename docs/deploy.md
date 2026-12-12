@@ -3,8 +3,12 @@
 ## 1. Fastest Path: One Command (`pnpm up`)
 
 Prepare 2 separate EVM wallets:
-- **`WITHDRAW_SIGNER_KEY`** — Cashier wallet (**0 ETH**, high risk, immutable in `BaseVault`, keep offline backup).
+- **`WITHDRAW_SIGNER_KEY`** — Cashier wallet (**0 ETH**, rotatable zero-downtime via `pnpm rotate-signer`, keep offline backup).
 - **`RELAYER_ETH_KEY`** — Gas sponsor wallet (**zero contract privileges**, low risk, fund with `~$3` ETH on Base + `~$1–$2` native gas on each enabled spoke chain).
+
+Optional cold-security hardening (public addresses only — **never** put a cold private key on the server):
+- **`AUTHORITY_ADDRESS`** — Offline hardware wallet / Safe address that can call `BaseVault.rotateSigner()` (defaults to `WITHDRAW_SIGNER_ADDRESS`).
+- **`COLD_TREASURY_ADDRESS`** + **`HOT_FLOAT_MAX_RAW`** + **`HOT_FLOAT_TARGET_RAW`** — Automatically drains excess Base hot float to your cold wallet whenever hot exposure exceeds the cap.
 
 Then run ONE command (inline env vars or `.env` copied from `.env.example`):
 
@@ -27,10 +31,27 @@ WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm up -- --testnet
 
 ## 2. Wallet Risk Isolation Reference
 
-| Wallet / Worker Secret | On-Chain Role | Gas Required | Risk Profile & Handling |
+| Wallet / Config | On-Chain Role | Gas Required | Risk Profile & Handling |
 | :--- | :--- | :---: | :--- |
-| **Cashier / Signer Wallet**<br>`WITHDRAW_SIGNER_KEY` → immutable `BaseVault.SIGNER` | Off-chain EIP-712 withdrawal voucher signing only; never submits transactions | **0 ETH**<br>*(never fund it)* | **HIGH RISK** — Controls all vault outflows and **cannot be rotated** without deploying a new `BaseVault`. Store an offline backup securely and never reuse. |
-| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter recipients/amounts). Worst-case loss is capped at the small gas balance inside this wallet; hot-swappable anytime via `cf workers secrets update`. |
+| **Cashier / Signer Wallet**<br>`WITHDRAW_SIGNER_KEY` → `BaseVault.signer()` | Off-chain EIP-712 withdrawal voucher signing only; never submits transactions | **0 ETH**<br>*(never fund it)* | **HIGH RISK (Hot Pool Capped)** — Controls hot-vault outflows. Can be rotated zero-downtime anytime via `pnpm rotate-signer` without changing any deposit addresses. Cap 2-second blast radius with `COLD_TREASURY_ADDRESS` + `HOT_FLOAT_MAX_RAW`. |
+| **Gas Sponsor Relayer Wallet**<br>`RELAYER_ETH_KEY` → Stateless Relayer | Permissionless tx broadcaster (`withdraw`, `sweepBatch`, `sweepAndWithdraw`, `receiveMessage`, `rotateSignerBySig`) | **Small gas only**<br>Base: `~$2–$5` ETH<br>Each spoke chain: `~$1–$2` native gas | **LOW RISK** — Holds **zero contract privileges** (cannot sign vouchers or alter recipients/amounts). Worst-case loss is capped at the small gas balance inside this wallet; hot-swappable anytime via `cf workers secrets update`. |
+| **Optional Cold Authority & Treasury**<br>`AUTHORITY_ADDRESS` / `COLD_TREASURY_ADDRESS` | Rotation-only `BaseVault.authority()` + cold USDC receiver (public addresses only) | **0 ETH on server** | **COLD / OFFLINE** — Never touches Cloudflare. Evicts a compromised hot signer even if leaked to an AI/CI log, and holds surplus USDC outside the hot pool. Top up hot vault anytime via a plain `USDC.transfer(BASE_VAULT, amount)`. |
+
+### Zero-Downtime Cashier Rotation (`pnpm rotate-signer`)
+
+If `WITHDRAW_SIGNER_KEY` is ever exposed (e.g. pasted into an AI chat or CI log) or you want routine key rotation:
+
+```bash
+# 2-wallet mode (authority == old signer): atomically swaps BOTH signer & authority in 1 gasless tx
+AUTHORITY_KEY=0x<OLD_OR_COLD_AUTHORITY_KEY> pnpm rotate-signer -- --generate
+
+# Or supply an explicit new cashier key + trigger automatic re-signing of pending vouchers:
+AUTHORITY_KEY=0x... NEW_WITHDRAW_SIGNER_KEY=0x... BASEVAULT_URL=https://... pnpm rotate-signer
+```
+
+- All existing user deposit addresses stay 100% identical.
+- `BaseVaultCctpRouter` reads `BaseVault.signer()` dynamically (zero redeployments).
+- Any unbroadcast `pending` / `self_claim` vouchers can be re-signed immediately via `POST /api/v1/withdrawals/resign-pending`.
 
 ### Hot-Swapping the Gas Sponsor Relayer Key Anytime
 
@@ -62,9 +83,10 @@ pnpm exec cf auth login
 pnpm exec cf d1 create --name basevault
 # Put the returned UUID into cloudflare.config.ts and package.json
 
-# 2. Deploy BaseVault on Base
+# 2. Deploy BaseVault on Base (AUTHORITY_ADDRESS defaults to WITHDRAW_SIGNER_ADDRESS if omitted)
 USDC_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
 WITHDRAW_SIGNER_ADDRESS=0x<SIGNER_ADDRESS> \
+AUTHORITY_ADDRESS=0x<OPTIONAL_COLD_AUTHORITY_ADDRESS> \
 forge script --root contracts script/DeployBaseVault.s.sol:DeployBaseVault \
   --rpc-url https://mainnet.base.org --private-key "$DEPLOYER_KEY" --broadcast
 

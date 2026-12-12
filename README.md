@@ -12,7 +12,7 @@ Extracted from production on [Norm](https://github.com/No-Trade-No-Life/norm) (`
 
 Prepare **2 separate EVM wallets** (just private keys — nothing else to configure):
 
-1. **`WITHDRAW_SIGNER_KEY`** (Cashier wallet) — **0 ETH needed**, signs withdrawals off-chain. *High risk (immutable in `BaseVault`), keep an offline backup.*
+1. **`WITHDRAW_SIGNER_KEY`** (Cashier wallet) — **0 ETH needed**, signs withdrawals off-chain. *Rotatable zero-downtime anytime via `pnpm rotate-signer`; optionally pair with cold `AUTHORITY_ADDRESS` + `COLD_TREASURY_ADDRESS` / `HOT_FLOAT_MAX_RAW` to cap hot-pool blast radius.*
 2. **`RELAYER_ETH_KEY`** (Gas sponsor wallet) — **zero contract privileges**, fund with `~$3` ETH on Base (plus `~$1–$2` native gas on Arbitrum / OP / Polygon if enabling multi-chain deposits). *Low risk, hot-swappable anytime.*
 
 Then run **one command** (requires [Node.js 22+](https://nodejs.org/), [pnpm](https://pnpm.io/), [Foundry](https://book.getfoundry.sh/), and a [Cloudflare](https://dash.cloudflare.com/) account):
@@ -69,7 +69,8 @@ curl -X POST -H "Authorization: Bearer $API_KEY" \
 - **One Deposit Address Across All EVM Chains** — `BaseVaultDepositRouter` deploys deterministically via Nick's Factory (`CREATE2`) so every `slot_id` receives the exact same keyless `0x...` address across Base, Arbitrum, OP Mainnet, Polygon, Ethereum, and Avalanche.
 - **Zero Indexer / Zero Cron / Zero Durable Objects** — Monotonic watermarks verify deposits in one `eth_call` per chain; stateless D1 short leases serialize nonces; downstream callers advance withdrawals via `/refresh` or `/relayer/tick`.
 - **Unified Base Liquidity + 0 bps CCTP Sweeps** — Spoke chains sweep back to Base via Circle **CCTP v2 Standard Transfer (`maxFee = 0`)**; cross-chain withdrawals use **CCTP v2 + Forwarding Service** with zero destination gas ops.
-- **Permanent Escape Vouchers + Public Proof of Reserves** — Every withdrawal issues a no-deadline EIP-712 voucher for permissionless self-claim, and the embedded React Web Console exposes live on-chain reserve checks.
+- **Zero-Downtime Signer Rotation + Hot/Cold Float Cap** — Rotate `BaseVault.signer` gaslessly via `pnpm rotate-signer` without changing deposit addresses or redeploying routers, and optionally cap Base hot exposure with automatic draining into a public cold wallet/Safe (`COLD_TREASURY_ADDRESS`).
+- **Permanent Escape Vouchers + Public Proof of Reserves** — Every withdrawal issues a no-deadline EIP-712 voucher for permissionless self-claim, and the embedded React Web Console exposes live hot + cold on-chain reserve checks.
 
 ### Local Verification (Includes Real Anvil E2E)
 

@@ -105,7 +105,7 @@ contract BaseVaultDepositRouterTest {
         MockSpokeTokenMessenger messengerImpl = new MockSpokeTokenMessenger();
         vm.etch(TOKEN_MESSENGER_V2, address(messengerImpl).code);
 
-        vault = new BaseVault(USDC_BASE, signer);
+        vault = new BaseVault(USDC_BASE, signer, signer);
         router = new BaseVaultDepositRouter(address(vault));
     }
 
@@ -216,7 +216,7 @@ contract BaseVaultDepositRouterTest {
     function testLocalAnvilReadsVaultUsdc() public {
         vm.chainId(31337);
         MockDepositUSDC localUsdc = new MockDepositUSDC();
-        BaseVault localVault = new BaseVault(address(localUsdc), signer);
+        BaseVault localVault = new BaseVault(address(localUsdc), signer, signer);
         BaseVaultDepositRouter localRouter = new BaseVaultDepositRouter(address(localVault));
         require(localRouter.usdc() == address(localUsdc), "local anvil reads BASE_VAULT.USDC()");
 

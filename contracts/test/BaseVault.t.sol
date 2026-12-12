@@ -47,17 +47,22 @@ contract BaseVaultTest {
 
     uint256 private constant SIGNER_PK = 0x1111111111111111111111111111111111111111111111111111111111111111;
     uint256 private constant OTHER_PK = 0x2222222222222222222222222222222222222222222222222222222222222222;
+    uint256 private constant COLD_PK = 0x3333333333333333333333333333333333333333333333333333333333333333;
     uint256 private constant CURVE_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
     MockUSDC private usdc;
     BaseVault private vault;
     address private signer;
+    address private other;
+    address private cold;
 
     function setUp() public {
         vm.chainId(8453);
         signer = vm.addr(SIGNER_PK);
+        other = vm.addr(OTHER_PK);
+        cold = vm.addr(COLD_PK);
         usdc = new MockUSDC();
-        vault = new BaseVault(address(usdc), signer);
+        vault = new BaseVault(address(usdc), signer, cold);
     }
 
     function _signWithdraw(uint256 pk, bytes32 id, address recipient, uint256 amount)
@@ -70,12 +75,25 @@ contract BaseVaultTest {
         return abi.encodePacked(r, s, v);
     }
 
+    function _signRotate(uint256 pk, address newSigner, address newAuthority, uint256 nonce)
+        private
+        view
+        returns (bytes memory)
+    {
+        bytes32 digest = vault.hashRotateSigner(newSigner, newAuthority, nonce);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
     function testConstructorRejectsZero() public {
         vm.expectRevert(BaseVault.ZeroAddress.selector);
-        new BaseVault(address(0), signer);
+        new BaseVault(address(0), signer, cold);
 
         vm.expectRevert(BaseVault.ZeroAddress.selector);
-        new BaseVault(address(usdc), address(0));
+        new BaseVault(address(usdc), address(0), cold);
+
+        vm.expectRevert(BaseVault.ZeroAddress.selector);
+        new BaseVault(address(usdc), signer, address(0));
     }
 
     function testWithdrawSuccessAndReplayProtection() public {
@@ -153,5 +171,57 @@ contract BaseVaultTest {
         vm.expectRevert(BaseVault.TransferFailed.selector);
         vault.withdraw(wid, address(0xBEEF), 100_000, sig);
         require(!vault.used(wid), "used should revert");
+    }
+
+    function testColdAuthorityDirectRotateEvictsLeakedSigner() public {
+        usdc.mint(address(vault), 5_000_000);
+        // Compromised hot signer cannot self-rotate when authority is separate cold wallet
+        vm.prank(signer);
+        vm.expectRevert(BaseVault.Unauthorized.selector);
+        vault.rotateSigner(other, address(0));
+
+        // Cold authority rotates signer directly while keeping itself as authority
+        vm.prank(cold);
+        vault.rotateSigner(other, address(0));
+        require(vault.signer() == other, "signer not rotated");
+        require(vault.authority() == cold, "authority should remain cold");
+        require(vault.signerNonce() == 1, "nonce should increment");
+
+        // Old leaked signer voucher is immediately rejected
+        bytes32 widOld = keccak256("w-old");
+        bytes memory oldSig = _signWithdraw(SIGNER_PK, widOld, address(0xBEEF), 1_000_000);
+        vm.expectRevert(BaseVault.InvalidSignature.selector);
+        vault.withdraw(widOld, address(0xBEEF), 1_000_000, oldSig);
+
+        // New signer voucher succeeds against the exact same vault address
+        bytes memory newSig = _signWithdraw(OTHER_PK, widOld, address(0xBEEF), 1_000_000);
+        vault.withdraw(widOld, address(0xBEEF), 1_000_000, newSig);
+        require(usdc.balanceOf(address(0xBEEF)) == 1_000_000, "new signer withdraw failed");
+    }
+
+    function testGaslessAtomicRotateBySigInTwoWalletMode() public {
+        // 2-wallet mode: initialAuthority == initialSigner
+        BaseVault v2 = new BaseVault(address(usdc), signer, signer);
+        usdc.mint(address(v2), 2_000_000);
+
+        bytes32 digest = v2.hashRotateSigner(other, other, 0);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, digest);
+        bytes memory sig = abi.encodePacked(r, s, v);
+
+        // Relayer (any caller) submits gaslessly -> atomically rotates BOTH signer and authority
+        v2.rotateSignerBySig(other, other, 0, sig);
+        require(v2.signer() == other, "signer should rotate");
+        require(v2.authority() == other, "authority should rotate");
+        require(v2.signerNonce() == 1, "nonce should increment");
+
+        // Replay of old signature rejected (InvalidNonce)
+        vm.expectRevert(BaseVault.InvalidNonce.selector);
+        v2.rotateSignerBySig(other, other, 0, sig);
+
+        // Old key can no longer rotate again (InvalidSignature)
+        bytes32 digest2 = v2.hashRotateSigner(signer, signer, 1);
+        (uint8 v2s, bytes32 r2, bytes32 s2) = vm.sign(SIGNER_PK, digest2);
+        vm.expectRevert(BaseVault.InvalidSignature.selector);
+        v2.rotateSignerBySig(signer, signer, 1, abi.encodePacked(r2, s2, v2s));
     }
 }

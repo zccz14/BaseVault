@@ -10,9 +10,11 @@ import app from '../src/index';
 import {
   EvmRpcClient,
   computeCreate2Address,
+  encodeRotateSignerBySigCall,
   encodeWithdrawCall,
   evmAddressFromPrivateKey,
   signEip1559Transaction,
+  signRotateSigner,
 } from '../src/evm';
 import { signWebhookPayload } from '../src/webhook';
 
@@ -26,6 +28,10 @@ const RELAYER_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6
 const SELF_CLAIMER_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';
 const RECIPIENT_A = '0x90F79bf6EB2c4f870365E785982E1f101E93b906';
 const RECIPIENT_B = '0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65';
+const NEW_SIGNER_KEY = '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6';
+const NEW_SIGNER_ADDR = evmAddressFromPrivateKey(NEW_SIGNER_KEY);
+const COLD_TREASURY_KEY = '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba';
+const COLD_TREASURY_ADDR = evmAddressFromPrivateKey(COLD_TREASURY_KEY);
 const API_KEY = 'bv_test_secret_key_0123456789';
 
 function migrate(db: DatabaseSync): void {
@@ -152,7 +158,7 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
     await waitForRpc(rpcUrl);
 
     mockUsdc = deployContract(rpcUrl, 'test/BaseVaultCctpRouter.t.sol:MockCctpUSDC');
-    vaultAddress = deployContract(rpcUrl, 'src/BaseVault.sol:BaseVault', [mockUsdc, SIGNER_ADDR]);
+    vaultAddress = deployContract(rpcUrl, 'src/BaseVault.sol:BaseVault', [mockUsdc, SIGNER_ADDR, SIGNER_ADDR]);
     depositRouterAddress = deployContract(rpcUrl, 'src/BaseVaultDepositRouter.sol:BaseVaultDepositRouter', [
       vaultAddress,
     ]);
@@ -197,6 +203,20 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
 
   function authedHeaders(): Record<string, string> {
     return { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' };
+  }
+
+  async function waitWithdrawalConfirmed(id: string, env: Env): Promise<{ status: string; tx_hash: string | null }> {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await app.request(
+        `http://localhost/api/v1/withdrawals/${encodeURIComponent(id)}/refresh`,
+        { method: 'POST', headers: authedHeaders() },
+        env,
+      );
+      const data = (await res.json()) as { withdrawal: { status: string; tx_hash: string | null } };
+      if (data.withdrawal.status === 'confirmed') return data.withdrawal;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Withdrawal ${id} did not confirm in time`);
   }
 
   it('enforces Bearer authentication and serves public health/reserve unauthenticated', async () => {
@@ -299,8 +319,12 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
         withdrawal: { status: string; tx_hash: string; withdraw_id_hex: string };
       };
       expect(w1Json.idempotent_replay).toBe(false);
-      expect(w1Json.withdrawal.status).toBe('confirmed');
-      expect(w1Json.withdrawal.tx_hash).toMatch(/^0x[0-9a-f]{64}$/);
+      const w1Confirmed =
+        w1Json.withdrawal.status === 'confirmed'
+          ? w1Json.withdrawal
+          : await waitWithdrawalConfirmed('wd-order-001', env);
+      expect(w1Confirmed.status).toBe('confirmed');
+      expect(w1Confirmed.tx_hash).toMatch(/^0x[0-9a-f]{64}$/);
       expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_000_000n);
       expect(await rpc.getErc20Balance(mockUsdc, vaultAddress)).toBe(4_000_000n);
 
@@ -349,7 +373,9 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
       expect(tickRes.status).toBe(200);
       const tickJson = (await tickRes.json()) as { withdrawals_processed: number; pending_withdrawals: number };
       expect(tickJson.withdrawals_processed).toBe(1);
-      expect(tickJson.pending_withdrawals).toBe(0);
+      if (tickJson.pending_withdrawals > 0) {
+        await waitWithdrawalConfirmed('wd-order-async', env);
+      }
       expect(await rpc.getErc20Balance(mockUsdc, RECIPIENT_A)).toBe(6_500_000n);
 
       // 6. Idempotency: repeating the exact same `id` returns HTTP 200 and same voucher; mutating params returns 409
@@ -464,6 +490,218 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
       expect(reserveJson.reserve.expected_onchain_usdc_raw).toBe(2_000_000);
       expect(reserveJson.onchain.vault_usdc_raw).toBe('2000000');
       expect(reserveJson.onchain.delta_vs_expected_raw).toBe('0');
+    },
+  );
+
+  it.skipIf(!foundryAvailable)(
+    'supports zero-downtime gasless signer rotation + resign-pending + hot/cold treasury float cap with exact reserve conservation',
+    async () => {
+      // Deploy a dedicated isolated BaseVault + DepositRouter on the same Anvil instance so balances start at 0.
+      const isoVault = deployContract(rpcUrl, 'src/BaseVault.sol:BaseVault', [mockUsdc, SIGNER_ADDR, SIGNER_ADDR]);
+      const isoRouter = deployContract(rpcUrl, 'src/BaseVaultDepositRouter.sol:BaseVaultDepositRouter', [isoVault]);
+      const isoSweeperHash = execFileSync(
+        'cast',
+        ['call', isoRouter, 'SWEEPER_INIT_CODE_HASH()(bytes32)', '--rpc-url', rpcUrl],
+        { encoding: 'utf8' },
+      ).trim();
+
+      const db = new DatabaseSync(':memory:');
+      migrate(db);
+      const rpc = new EvmRpcClient(rpcUrl);
+
+      const baseOverrides: Partial<Env> = {
+        BASE_VAULT_ADDRESS: isoVault,
+        DEPOSIT_ROUTER_ADDRESS: isoRouter,
+        DEPOSIT_SWEEPER_INIT_CODE_HASH: isoSweeperHash,
+        CCTP_ROUTER_ADDRESS: '',
+        COLD_TREASURY_ADDRESS: COLD_TREASURY_ADDR,
+        HOT_FLOAT_MAX_RAW: '5000000', // $5.00 max hot exposure
+        HOT_FLOAT_TARGET_RAW: '2000000', // $2.00 target hot float after draining
+      };
+      const oldEnv = buildEnv(db, baseOverrides);
+
+      // 1. User deposits $8.00 to keyless deposit slot -> sync observes $8.00 unswept.
+      const slotRes = await app.request('http://localhost/api/v1/deposits/user_whale', { headers: authedHeaders() }, oldEnv);
+      const slotBefore = (await slotRes.json()) as { deposit_address: string };
+      execFileSync(
+        'cast',
+        ['send', mockUsdc, 'mint(address,uint256)', slotBefore.deposit_address, '8000000', '--rpc-url', rpcUrl, '--private-key', SIGNER_KEY],
+        { stdio: 'ignore' },
+      );
+      const syncRes = await app.request(
+        'http://localhost/api/v1/deposits/user_whale/sync',
+        { method: 'POST', headers: authedHeaders() },
+        oldEnv,
+      );
+      expect(syncRes.status).toBe(200);
+
+      // 2. Hot/cold rebalance: $8.00 hot exposure > $5.00 cap -> atomically sweeps & drains $6.00 to COLD_TREASURY_ADDR, leaving $2.00 hot!
+      const rebalRes = await app.request(
+        'http://localhost/api/v1/treasury/rebalance',
+        { method: 'POST', headers: authedHeaders() },
+        oldEnv,
+      );
+      expect(rebalRes.status).toBe(200);
+      const rebalJson = (await rebalRes.json()) as {
+        triggered: boolean;
+        reason: string;
+        drain_amount_raw: number;
+        withdrawal: { id: string; kind: string; status: string } | null;
+      };
+      expect(rebalJson.triggered).toBe(true);
+      expect(rebalJson.reason).toBe('rebalanced');
+      expect(rebalJson.drain_amount_raw).toBe(6_000_000);
+      expect(rebalJson.withdrawal?.kind).toBe('rebalance');
+      expect(['submitted', 'confirmed']).toContain(rebalJson.withdrawal?.status);
+      if (rebalJson.withdrawal && rebalJson.withdrawal.status !== 'confirmed') {
+        const settled = await waitWithdrawalConfirmed(rebalJson.withdrawal.id, oldEnv);
+        expect(settled.status).toBe('confirmed');
+      }
+      expect(await rpc.getErc20Balance(mockUsdc, COLD_TREASURY_ADDR)).toBe(6_000_000n);
+      expect(await rpc.getErc20Balance(mockUsdc, isoVault)).toBe(2_000_000n);
+
+      // Calling rebalance again is a no-op within cap.
+      const rebalAgain = await app.request(
+        'http://localhost/api/v1/treasury/rebalance',
+        { method: 'POST', headers: authedHeaders() },
+        oldEnv,
+      );
+      expect(((await rebalAgain.json()) as { triggered: boolean; reason: string })).toMatchObject({
+        triggered: false,
+        reason: 'within_cap',
+      });
+
+      // Reserve conservation stays exact (delta = 0): $8 deposited, $0 user withdrawals, $2 hot + $6 cold = $8 on-chain.
+      const resv1 = await app.request('http://localhost/api/v1/reserve', {}, oldEnv);
+      const resv1Json = (await resv1.json()) as {
+        signer_address: string;
+        authority_address: string;
+        hot_cold_cap_enabled: boolean;
+        reserve: { total_issued_withdrawals_raw: number; total_rebalanced_to_cold_raw: number };
+        onchain: { vault_usdc_raw: string; cold_usdc_raw: string; hot_exposure_raw: string; delta_vs_expected_raw: string };
+      };
+      expect(resv1Json.hot_cold_cap_enabled).toBe(true);
+      expect(resv1Json.signer_address).toBe(SIGNER_ADDR);
+      expect(resv1Json.authority_address).toBe(SIGNER_ADDR);
+      expect(resv1Json.reserve.total_issued_withdrawals_raw).toBe(0);
+      expect(resv1Json.reserve.total_rebalanced_to_cold_raw).toBe(6_000_000);
+      expect(resv1Json.onchain.vault_usdc_raw).toBe('2000000');
+      expect(resv1Json.onchain.cold_usdc_raw).toBe('6000000');
+      expect(resv1Json.onchain.hot_exposure_raw).toBe('2000000');
+      expect(resv1Json.onchain.delta_vs_expected_raw).toBe('0');
+
+      // 3. Queue a user withdrawal while relayer lease is held (signed with OLD signer key), then rotate signer gaslessly!
+      const farFuture = Math.floor(Date.now() / 1000) + 600;
+      db.prepare('UPDATE relayer_chains SET lease_owner = ?, lease_until = ? WHERE chain_id = 31337').run(
+        'other-worker',
+        farFuture,
+      );
+      const queuedRes = await app.request(
+        'http://localhost/api/v1/withdrawals',
+        {
+          method: 'POST',
+          headers: authedHeaders(),
+          body: JSON.stringify({
+            id: 'wd-during-rotation',
+            rail: 'base-usdc',
+            mode: 'relay',
+            recipient: RECIPIENT_B,
+            amount_usdc_raw: 1_000_000,
+          }),
+        },
+        oldEnv,
+      );
+      expect(queuedRes.status).toBe(201);
+      expect(((await queuedRes.json()) as { withdrawal: { status: string } }).withdrawal.status).toBe('pending');
+
+      // Gasless atomic rotation via rotateSignerBySig (2-wallet mode: swaps both signer & authority to NEW_SIGNER_ADDR).
+      const nonceBefore = await rpc.getVaultSignerNonce(isoVault);
+      expect(nonceBefore).toBe(0n);
+      const rotSig = signRotateSigner(SIGNER_KEY, {
+        chainId: 31337n,
+        vaultAddress: isoVault,
+        newSigner: NEW_SIGNER_ADDR,
+        newAuthority: NEW_SIGNER_ADDR,
+        nonce: nonceBefore,
+      });
+      const rotCalldata = encodeRotateSignerBySigCall(NEW_SIGNER_ADDR, NEW_SIGNER_ADDR, nonceBefore, rotSig);
+      const relayerAddr = evmAddressFromPrivateKey(RELAYER_KEY);
+      const relayerNonce = await rpc.getTransactionCount(relayerAddr, 'pending');
+      const fees = await rpc.getFeeParams();
+      const { rawTx: rotRawTx } = signEip1559Transaction(RELAYER_KEY, {
+        chainId: 31337n,
+        nonce: relayerNonce,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+        maxFeePerGas: fees.maxFeePerGas,
+        gasLimit: 120_000n,
+        to: isoVault,
+        data: rotCalldata,
+      });
+      const rotTxHash = await rpc.sendRawTransaction(rotRawTx);
+      let rotReceipt = await rpc.getTransactionReceipt(rotTxHash);
+      for (let i = 0; i < 20 && !rotReceipt; i += 1) {
+        await new Promise((r) => setTimeout(r, 50));
+        rotReceipt = await rpc.getTransactionReceipt(rotTxHash);
+      }
+      expect(rotReceipt?.status).toBe('0x1');
+      expect(await rpc.getVaultSigner(isoVault)).toBe(NEW_SIGNER_ADDR);
+      expect(await rpc.getVaultAuthority(isoVault)).toBe(NEW_SIGNER_ADDR);
+
+      // Release lease and verify the old-signer voucher is rejected on-chain (remains pending with error).
+      db.prepare('UPDATE relayer_chains SET lease_owner = NULL, lease_until = 0 WHERE chain_id = 31337').run();
+      await app.request('http://localhost/api/v1/relayer/tick', { method: 'POST', headers: authedHeaders() }, oldEnv);
+      const rejectedW = await app.request(
+        'http://localhost/api/v1/withdrawals/wd-during-rotation',
+        { headers: authedHeaders() },
+        oldEnv,
+      );
+      const rejectedJson = (await rejectedW.json()) as { withdrawal: { status: string; last_error: string | null } };
+      expect(rejectedJson.withdrawal.status).toBe('pending');
+      expect(rejectedJson.withdrawal.last_error).toBeTruthy();
+
+      // Switch Worker secret to NEW_SIGNER_KEY -> deposit address is 100% unchanged!
+      const newEnv = buildEnv(db, {
+        ...baseOverrides,
+        WITHDRAW_SIGNER_KEY: NEW_SIGNER_KEY,
+        WITHDRAW_SIGNER_ADDRESS: NEW_SIGNER_ADDR,
+      });
+      const slotAfterRes = await app.request('http://localhost/api/v1/deposits/user_whale', { headers: authedHeaders() }, newEnv);
+      expect(((await slotAfterRes.json()) as { deposit_address: string }).deposit_address).toBe(slotBefore.deposit_address);
+
+      // Re-sign pending voucher with the active on-chain signer and advance relayer -> confirms cleanly!
+      const resignRes = await app.request(
+        'http://localhost/api/v1/withdrawals/resign-pending',
+        { method: 'POST', headers: authedHeaders() },
+        newEnv,
+      );
+      expect(resignRes.status).toBe(200);
+      expect(await resignRes.json()).toMatchObject({
+        onchain_signer: NEW_SIGNER_ADDR,
+        resigned_count: 1,
+        resigned_ids: ['wd-during-rotation'],
+      });
+
+      const tickAfter = await app.request(
+        'http://localhost/api/v1/relayer/tick',
+        { method: 'POST', headers: authedHeaders() },
+        newEnv,
+      );
+      expect(tickAfter.status).toBe(200);
+      const settledW = await waitWithdrawalConfirmed('wd-during-rotation', newEnv);
+      expect(settledW.status).toBe('confirmed');
+
+      // Final reserve conservation check: $8 in - $1 user out = $7 expected == $1 hot + $6 cold (delta = 0)!
+      const finalResv = await app.request('http://localhost/api/v1/reserve', {}, newEnv);
+      const finalJson = (await finalResv.json()) as {
+        signer_address: string;
+        authority_address: string;
+        onchain: { vault_usdc_raw: string; cold_usdc_raw: string; delta_vs_expected_raw: string };
+      };
+      expect(finalJson.signer_address).toBe(NEW_SIGNER_ADDR);
+      expect(finalJson.authority_address).toBe(NEW_SIGNER_ADDR);
+      expect(finalJson.onchain.vault_usdc_raw).toBe('1000000');
+      expect(finalJson.onchain.cold_usdc_raw).toBe('6000000');
+      expect(finalJson.onchain.delta_vs_expected_raw).toBe('0');
     },
   );
 });

@@ -179,6 +179,11 @@ const SEL_SWEEP_AND_WITHDRAW_VIA_CCTP = selectorOf(
   'sweepAndWithdrawViaCctp(bytes32[],bytes32,uint32,bytes32,uint256,uint256,uint32,bytes,bytes)',
 );
 const SEL_RECEIVE_MESSAGE = selectorOf('receiveMessage(bytes,bytes)');
+const SEL_SIGNER = selectorOf('signer()');
+const SEL_AUTHORITY = selectorOf('authority()');
+const SEL_SIGNER_NONCE = selectorOf('signerNonce()');
+const SEL_ROTATE_SIGNER = selectorOf('rotateSigner(address,address)');
+const SEL_ROTATE_SIGNER_BY_SIG = selectorOf('rotateSignerBySig(address,address,uint256,bytes)');
 const CCTP_WITHDRAW_TAG = keccak_256(encoder.encode('BASEVAULT_CCTP_V2_WITHDRAW'));
 
 export type CctpWithdrawCommitment = {
@@ -220,6 +225,45 @@ export function encodeDepositStateCall(slotBytes32: string): string {
 
 export function encodeUsedCall(withdrawIdBytes32: string): string {
   return bytesToHex(concatBytes(SEL_USED, padBytes32(withdrawIdBytes32)));
+}
+
+export function encodeSignerCall(): string {
+  return bytesToHex(SEL_SIGNER);
+}
+
+export function encodeAuthorityCall(): string {
+  return bytesToHex(SEL_AUTHORITY);
+}
+
+export function encodeSignerNonceCall(): string {
+  return bytesToHex(SEL_SIGNER_NONCE);
+}
+
+export function encodeRotateSignerCall(newSigner: string, newAuthority: string): string {
+  return bytesToHex(concatBytes(SEL_ROTATE_SIGNER, padAddress(newSigner), padAddress(newAuthority)));
+}
+
+export function encodeRotateSignerBySigCall(
+  newSigner: string,
+  newAuthority: string,
+  nonce: bigint,
+  signatureHex: string,
+): string {
+  const sig = hexToBytes(signatureHex);
+  if (sig.length !== 65) throw new Error(`Rotation signature must be 65 bytes, got ${sig.length}`);
+  const paddedSig = new Uint8Array(96);
+  paddedSig.set(sig, 0);
+  return bytesToHex(
+    concatBytes(
+      SEL_ROTATE_SIGNER_BY_SIG,
+      padAddress(newSigner),
+      padAddress(newAuthority),
+      padUint256(nonce),
+      padUint256(128n),
+      padUint256(65n),
+      paddedSig,
+    ),
+  );
 }
 
 export function encodeRoutedCall(withdrawIdBytes32: string): string {
@@ -362,6 +406,12 @@ export function decodeUint256(hex: string): bigint {
   return BigInt(bytesToHex(bytes.subarray(0, 32)));
 }
 
+export function decodeAddress(hex: string): string {
+  const bytes = hexToBytes(hex);
+  if (bytes.length < 32) throw new Error(`address response too short: ${bytes.length}`);
+  return checksumAddress(bytesToHex(bytes.subarray(12, 32)));
+}
+
 export function decodeBool(hex: string): boolean {
   return decodeUint256(hex) !== 0n;
 }
@@ -386,6 +436,9 @@ const NAME_HASH = keccak_256(encoder.encode('BaseVault'));
 const VERSION_HASH = keccak_256(encoder.encode('1'));
 const WITHDRAW_TYPEHASH = keccak_256(
   encoder.encode('Withdraw(bytes32 withdrawId,address recipient,uint256 amount)'),
+);
+const ROTATE_SIGNER_TYPEHASH = keccak_256(
+  encoder.encode('RotateSigner(address newSigner,address newAuthority,uint256 nonce)'),
 );
 
 export function domainSeparator(chainId: bigint, vaultAddress: string): Uint8Array {
@@ -452,6 +505,69 @@ export function recoverWithdrawalSigner(
   nobleSig[0] = v - 27;
   nobleSig.set(sig.subarray(0, 64), 1);
   const digest = hashWithdrawalVoucher(params);
+  const pubCompressed = secp256k1.recoverPublicKey(nobleSig, digest, { prehash: false });
+  const uncompressed = secp256k1.Point.fromBytes(pubCompressed).toBytes(false);
+  return checksumAddress(bytesToHex(keccak_256(uncompressed.subarray(1)).subarray(12)));
+}
+
+export function hashRotateSigner(params: {
+  chainId: bigint;
+  vaultAddress: string;
+  newSigner: string;
+  newAuthority: string;
+  nonce: bigint;
+}): Uint8Array {
+  const structHash = keccak_256(
+    concatBytes(
+      ROTATE_SIGNER_TYPEHASH,
+      padAddress(params.newSigner),
+      padAddress(params.newAuthority),
+      padUint256(params.nonce),
+    ),
+  );
+  const dom = domainSeparator(params.chainId, params.vaultAddress);
+  return keccak_256(concatBytes(new Uint8Array([0x19, 0x01]), dom, structHash));
+}
+
+export function signRotateSigner(
+  authorityPrivateKeyHex: string,
+  params: {
+    chainId: bigint;
+    vaultAddress: string;
+    newSigner: string;
+    newAuthority: string;
+    nonce: bigint;
+  },
+): string {
+  const priv = hexToBytes(authorityPrivateKeyHex.trim());
+  if (priv.length !== 32) throw new Error('Authority private key must be 32-byte hex');
+  const digest = hashRotateSigner(params);
+  const recovered = secp256k1.sign(digest, priv, { prehash: false, format: 'recovered', lowS: true });
+  const v = recovered[0]! + 27;
+  const evmSig = new Uint8Array(65);
+  evmSig.set(recovered.subarray(1, 65), 0);
+  evmSig[64] = v;
+  return bytesToHex(evmSig);
+}
+
+export function recoverRotateSignerAuthority(
+  signatureHex: string,
+  params: {
+    chainId: bigint;
+    vaultAddress: string;
+    newSigner: string;
+    newAuthority: string;
+    nonce: bigint;
+  },
+): string {
+  const sig = hexToBytes(signatureHex);
+  if (sig.length !== 65) throw new Error('Rotation signature must be 65 bytes');
+  const v = sig[64]!;
+  if (v !== 27 && v !== 28) throw new Error(`Invalid recovery v: ${v}`);
+  const nobleSig = new Uint8Array(65);
+  nobleSig[0] = v - 27;
+  nobleSig.set(sig.subarray(0, 64), 1);
+  const digest = hashRotateSigner(params);
   const pubCompressed = secp256k1.recoverPublicKey(nobleSig, digest, { prehash: false });
   const uncompressed = secp256k1.Point.fromBytes(pubCompressed).toBytes(false);
   return checksumAddress(bytesToHex(keccak_256(uncompressed.subarray(1)).subarray(12)));
@@ -632,6 +748,21 @@ export class EvmRpcClient {
 
   async getErc20Balance(tokenAddress: string, account: string, blockTag: 'safe' | 'latest' = 'latest'): Promise<bigint> {
     const raw = await this.ethCall(tokenAddress, encodeBalanceOfCall(account), blockTag);
+    return decodeUint256(raw);
+  }
+
+  async getVaultSigner(vaultAddress: string): Promise<string> {
+    const raw = await this.ethCall(vaultAddress, encodeSignerCall(), 'latest');
+    return decodeAddress(raw);
+  }
+
+  async getVaultAuthority(vaultAddress: string): Promise<string> {
+    const raw = await this.ethCall(vaultAddress, encodeAuthorityCall(), 'latest');
+    return decodeAddress(raw);
+  }
+
+  async getVaultSignerNonce(vaultAddress: string): Promise<bigint> {
+    const raw = await this.ethCall(vaultAddress, encodeSignerNonceCall(), 'latest');
     return decodeUint256(raw);
   }
 

@@ -37,18 +37,25 @@ export type ReserveResponse = {
   deposit_router_address: string | null;
   deposit_sweeper_init_code_hash: string;
   signer_address: string | null;
+  authority_address: string | null;
   explorer_url: string;
   withdraw_signing_enabled: boolean;
   relay_enabled: boolean;
   cctp_enabled: boolean;
   cctp_router_address: string | null;
+  hot_cold_cap_enabled: boolean;
+  cold_treasury_address: string | null;
+  hot_float_max_raw: number | null;
+  hot_float_target_raw: number | null;
   deposit_rails: DepositRailInfo[];
   withdrawal_rails: WithdrawalRailInfo[];
   reserve: {
     total_observed_deposits_raw: number;
     total_issued_withdrawals_raw: number;
+    total_rebalanced_to_cold_raw: number;
     expected_onchain_usdc_raw: number;
     total_unswept_usdc_raw: number;
+    base_unswept_usdc_raw: number;
     in_flight_cctp_usdc_raw: number;
     tracked_slot_rails: number;
     withdrawal_counts: {
@@ -61,8 +68,12 @@ export type ReserveResponse = {
   };
   onchain: {
     vault_usdc_raw: string;
+    cold_usdc_raw: string | null;
+    hot_exposure_raw: string;
     total_onchain_usdc_raw: string;
     delta_vs_expected_raw: string;
+    signer_address: string | null;
+    authority_address: string | null;
     checked_at: number;
   } | null;
   recent_cctp_sweeps: CctpSweepItem[];
@@ -94,6 +105,7 @@ export type DepositSlotView = {
 
 export type WithdrawalItem = {
   id: string;
+  kind?: "user" | "rebalance";
   withdraw_id_hex: string;
   rail: string;
   mode: 'relay' | 'self';
@@ -167,6 +179,19 @@ export const api = {
     request<{ withdrawals_processed: number; sweeps_processed: number; pending_withdrawals: number; pending_sweeps: number }>(
       '/api/v1/relayer/tick',
       { method: 'POST' },
+      apiKey,
+    ),
+  rebalanceTreasury: (apiKey: string) =>
+    request<{
+      triggered: boolean;
+      reason: string;
+      drain_amount_raw: number;
+      hot_exposure_raw: number | null;
+    }>("/api/v1/treasury/rebalance", { method: "POST" }, apiKey),
+  resignPendingWithdrawals: (apiKey: string) =>
+    request<{ onchain_signer: string; checked_count: number; resigned_count: number }>(
+      "/api/v1/withdrawals/resign-pending",
+      { method: "POST" },
       apiKey,
     ),
   triggerSweep: (rail: string | undefined, apiKey: string) =>
