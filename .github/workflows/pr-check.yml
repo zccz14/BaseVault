@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Sutra
+        run: curl -fsSL https://github.com/zccz14/sutra/releases/download/rolling/install.sh | sh
+      - name: Sutra contract governance check
+        run: ~/.local/bin/sutra check
       - uses: foundry-rs/foundry-toolchain@v1
       - uses: pnpm/action-setup@v4
         with:
