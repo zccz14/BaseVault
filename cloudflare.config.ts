@@ -33,7 +33,7 @@ export default defineConfig({
       BASE_CHAIN_ID: bindings.text(process.env.BASE_CHAIN_ID?.trim() || '8453'),
       BASE_RPC_URL: bindings.text(
         process.env.BASE_RPC_URL?.trim() ||
-          'https://mainnet.base.org,https://base-rpc.publicnode.com,https://base.drpc.org',
+          'https://mainnet.base.org,https://base.drpc.org,https://1rpc.io/base',
       ),
       BASE_USDC_ADDRESS: bindings.text(
         process.env.BASE_USDC_ADDRESS?.trim() || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
@@ -66,6 +66,15 @@ export default defineConfig({
       DEPOSIT_ENABLED_RAILS: bindings.text(
         process.env.DEPOSIT_ENABLED_RAILS?.trim() || 'base-usdc,arb-usdc,op-usdc,polygon-usdc',
       ),
+
+// Optional per-chain RPC overrides for spoke deposit rails (comma-separated).
+      ...(process.env.ARB_RPC_URL?.trim() ? { ARB_RPC_URL: bindings.text(process.env.ARB_RPC_URL.trim()) } : {}),
+      ...(process.env.OP_RPC_URL?.trim() ? { OP_RPC_URL: bindings.text(process.env.OP_RPC_URL.trim()) } : {}),
+      ...(process.env.POLYGON_RPC_URL?.trim()
+        ? { POLYGON_RPC_URL: bindings.text(process.env.POLYGON_RPC_URL.trim()) }
+        : {}),
+      ...(process.env.ETH_RPC_URL?.trim() ? { ETH_RPC_URL: bindings.text(process.env.ETH_RPC_URL.trim()) } : {}),
+      ...(process.env.AVAX_RPC_URL?.trim() ? { AVAX_RPC_URL: bindings.text(process.env.AVAX_RPC_URL.trim()) } : {}),
 
       // Auto-sweep threshold in raw USDC (6 decimals): 50_000_000 = $50.00.
       AUTO_SWEEP_THRESHOLD_RAW: bindings.text(process.env.AUTO_SWEEP_THRESHOLD_RAW?.trim() || '50000000'),

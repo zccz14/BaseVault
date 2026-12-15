@@ -4,28 +4,39 @@
  *
  * Rotates `BaseVault.signer` (and optionally `authority`) on-chain without changing any
  * deposit address or redeploying BaseVault / BaseVaultDepositRouter / BaseVaultCctpRouter:
+ *   - Multi-instance aware (`--instance <name>`): reads public metadata from
+ *     `.basevault-instances/<name>.json` and deploys via build-time env vars without
+ *     mutating Git-tracked `cloudflare.config.ts` or writing private keys to disk.
+ *   - Multi-RPC automatic failover across Base RPC endpoints.
  *   - 2-wallet mode (`authority == oldSigner`): atomically swaps BOTH `signer` and `authority`
  *     to the new key in 1 gasless `rotateSignerBySig` tx paid by `RELAYER_ETH_KEY`.
  *   - Cold-authority mode (`authority != oldSigner`): keeps the cold `authority` unchanged
  *     (passes `newAuthority = 0x000...000`) and evicts the leaked hot `signer` in 1 tx.
- *   - Updates `WITHDRAW_SIGNER_ADDRESS` in `cloudflare.config.ts` and uploads the new
- *     `WITHDRAW_SIGNER_KEY` secret to Cloudflare (`cf deploy --prebuilt --secrets-file`).
- *   - Optionally calls `POST /api/v1/withdrawals/resign-pending` if `BASEVAULT_URL` + `API_KEY` are set.
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { evmAddressFromKey, normalizePrivateKey, parseDotEnv, patchCloudflareConfig } from './bootstrap.mjs';
+import {
+  buildInstanceDeployEnv,
+  checksumAddress,
+  evmAddressFromKey,
+  normalizePrivateKey,
+  parseDotEnv,
+  resolveInstanceProfilePath,
+  rpcCallWithFailover,
+  sanitizeInstanceProfile,
+} from './bootstrap.mjs';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
-const STATE_FILE = resolve(ROOT, '.basevault-bootstrap.json');
+const LEGACY_STATE_FILE = resolve(ROOT, '.basevault-bootstrap.json');
 const ENV_FILE = resolve(ROOT, '.env');
 const CF_CONFIG_FILE = resolve(ROOT, 'cloudflare.config.ts');
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+const DEFAULT_BASE_RPCS = ['https://mainnet.base.org', 'https://base.drpc.org', 'https://1rpc.io/base'];
 
 const enc = new TextEncoder();
 
@@ -61,16 +72,6 @@ function padAddress(addr) {
 
 function selectorOf(sig) {
   return keccak_256(enc.encode(sig)).subarray(0, 4);
-}
-
-function checksumAddress(address) {
-  const lower = address.replace(/^0x/i, '').toLowerCase();
-  const hash = Buffer.from(keccak_256(enc.encode(lower))).toString('hex');
-  let out = '0x';
-  for (let i = 0; i < 40; i += 1) {
-    out += Number.parseInt(hash[i], 16) >= 8 ? lower[i].toUpperCase() : lower[i];
-  }
-  return out;
 }
 
 function decodeAddress(hex) {
@@ -184,6 +185,7 @@ function encodeRotateSignerDirect(newSigner, newAuthority) {
 
 export function parseRotateArgs(argv) {
   const args = {
+    instance: 'basevault',
     generate: false,
     onchainOnly: false,
     newAuthority: '',
@@ -191,7 +193,8 @@ export function parseRotateArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--generate') args.generate = true;
+    if ((a === '--instance' || a === '--name') && argv[i + 1]) args.instance = argv[++i].trim().toLowerCase();
+    else if (a === '--generate') args.generate = true;
     else if (a === '--onchain-only') args.onchainOnly = true;
     else if (a === '--new-authority' && argv[i + 1]) args.newAuthority = argv[++i].trim();
     else if (a === '--url' && argv[i + 1]) args.vaultUrl = argv[++i].trim().replace(/\/+$/, '');
@@ -199,14 +202,15 @@ export function parseRotateArgs(argv) {
       console.log(`BaseVault Zero-Downtime Signer Rotation (pnpm rotate-signer)
 
 Usage:
-  AUTHORITY_KEY=0x... NEW_WITHDRAW_SIGNER_KEY=0x... pnpm rotate-signer
-  AUTHORITY_KEY=0x... pnpm rotate-signer -- --generate
+  AUTHORITY_KEY=0x... NEW_WITHDRAW_SIGNER_KEY=0x... pnpm rotate-signer -- --instance my-vault
+  AUTHORITY_KEY=0x... pnpm rotate-signer -- --instance my-vault --generate
 
 Options:
+  --instance <name>        Instance profile name under .basevault-instances/<name>.json (default: basevault)
   --generate               Generate a brand-new 32-byte WITHDRAW_SIGNER_KEY automatically
   --new-authority <0x...>  Explicitly set BaseVault.authority (defaults to newSigner in 2-wallet mode,
                            or unchanged 0x000...000 when a separate cold authority is already configured)
-  --onchain-only           Only execute the on-chain rotation tx (skip cloudflare.config.ts & cf deploy)
+  --onchain-only           Only execute the on-chain rotation tx (skip Worker redeploy)
   --url <https://...>      BaseVault Worker URL; if provided with API_KEY, calls /api/v1/withdrawals/resign-pending
 `);
       process.exit(0);
@@ -233,8 +237,6 @@ export function computeRotationPlan({ onchainSigner, onchainAuthority, newSigner
     };
   }
 
-  // In 2-wallet mode (`authority == signer`), atomically hand off BOTH signer and authority
-  // to the new key so the leaked old key cannot rotate back.
   if (normAuth.toLowerCase() === normSigner.toLowerCase()) {
     return {
       newSigner: normNewSigner,
@@ -244,7 +246,6 @@ export function computeRotationPlan({ onchainSigner, onchainAuthority, newSigner
     };
   }
 
-  // Separate cold authority mode: preserve cold authority untouched (pass address(0)).
   return {
     newSigner: normNewSigner,
     newAuthorityParam: ZERO_ADDRESS,
@@ -259,22 +260,17 @@ function readConfigText(content, key) {
   return m ? m[1] : '';
 }
 
-async function rpcCall(rpcUrl, method, params) {
-  const res = await fetch(rpcUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  if (!res.ok) throw new Error(`RPC ${method} returned HTTP ${res.status}`);
-  const data = await res.json();
-  if (data.error) throw new Error(`RPC ${method} error: ${data.error.message || JSON.stringify(data.error)}`);
-  return data.result;
+function parseRpcCsv(raw) {
+  return (raw ?? '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0);
 }
 
-async function waitForReceipt(rpcUrl, txHash, timeoutMs = 90_000) {
+async function waitForReceipt(rpcUrls, txHash, timeoutMs = 90_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const receipt = await rpcCall(rpcUrl, 'eth_getTransactionReceipt', [txHash]);
+    const { result: receipt } = await rpcCallWithFailover(rpcUrls, 'eth_getTransactionReceipt', [txHash]);
     if (receipt) return receipt;
     await new Promise((r) => setTimeout(r, 1500));
   }
@@ -285,26 +281,40 @@ async function main() {
   const args = parseRotateArgs(process.argv.slice(2));
   const dotEnv = existsSync(ENV_FILE) ? parseDotEnv(readFileSync(ENV_FILE, 'utf8')) : {};
   const mergedEnv = { ...dotEnv, ...process.env };
-  const state = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : {};
+  const instanceFile = resolveInstanceProfilePath(args.instance);
+  const instanceProfile = existsSync(instanceFile) ? JSON.parse(readFileSync(instanceFile, 'utf8')) : null;
+  const legacyState =
+    args.instance === 'basevault' && existsSync(LEGACY_STATE_FILE)
+      ? JSON.parse(readFileSync(LEGACY_STATE_FILE, 'utf8'))
+      : {};
   const cfText = existsSync(CF_CONFIG_FILE) ? readFileSync(CF_CONFIG_FILE, 'utf8') : '';
 
   const vaultAddress = (
     mergedEnv.BASE_VAULT_ADDRESS ||
-    state.contracts?.vaultAddress ||
+    instanceProfile?.contracts?.vaultAddress ||
+    legacyState.contracts?.vaultAddress ||
     readConfigText(cfText, 'BASE_VAULT_ADDRESS')
   ).trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(vaultAddress)) {
-    throw new Error('BASE_VAULT_ADDRESS not found (set env var, .basevault-bootstrap.json, or cloudflare.config.ts).');
+    throw new Error(
+      `BASE_VAULT_ADDRESS not found (set env var or deploy instance "${args.instance}" first).`,
+    );
   }
 
-  const rpcUrl = (
-    mergedEnv.BASE_RPC_URL ||
-    readConfigText(cfText, 'BASE_RPC_URL').split(',')[0] ||
-    'https://mainnet.base.org'
-  ).trim();
-  const chainId = BigInt((mergedEnv.BASE_CHAIN_ID || readConfigText(cfText, 'BASE_CHAIN_ID') || '8453').trim());
+  const rpcUrls = parseRpcCsv(
+    mergedEnv.BASE_RPC_URL || instanceProfile?.config?.baseRpcUrl || readConfigText(cfText, 'BASE_RPC_URL'),
+  );
+  const effectiveRpcUrls = rpcUrls.length > 0 ? rpcUrls : DEFAULT_BASE_RPCS;
+  const chainId = BigInt(
+    (
+      mergedEnv.BASE_CHAIN_ID ||
+      instanceProfile?.config?.baseChainId ||
+      readConfigText(cfText, 'BASE_CHAIN_ID') ||
+      '8453'
+    ).trim(),
+  );
 
-  const rawAuthorityKey = mergedEnv.AUTHORITY_KEY || mergedEnv.WITHDRAW_SIGNER_KEY || state.keys?.withdrawSignerKey;
+  const rawAuthorityKey = mergedEnv.AUTHORITY_KEY || mergedEnv.WITHDRAW_SIGNER_KEY || legacyState.keys?.withdrawSignerKey;
   if (!rawAuthorityKey) {
     throw new Error('Provide AUTHORITY_KEY (or current WITHDRAW_SIGNER_KEY in 2-wallet mode).');
   }
@@ -319,17 +329,17 @@ async function main() {
   const newSignerKey = normalizePrivateKey(rawNewSignerKey, 'NEW_WITHDRAW_SIGNER_KEY');
   const newSignerAddress = checksumAddress(evmAddressFromKey(newSignerKey));
 
-  const rawRelayerKey = mergedEnv.RELAYER_ETH_KEY || state.keys?.relayerEthKey || '';
+  const rawRelayerKey = mergedEnv.RELAYER_ETH_KEY || legacyState.keys?.relayerEthKey || '';
   const relayerKey = rawRelayerKey ? normalizePrivateKey(rawRelayerKey, 'RELAYER_ETH_KEY') : null;
 
-  const [onchainSignerHex, onchainAuthorityHex, nonceHex] = await Promise.all([
-    rpcCall(rpcUrl, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_SIGNER) }, 'latest']),
-    rpcCall(rpcUrl, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_AUTHORITY) }, 'latest']),
-    rpcCall(rpcUrl, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_SIGNER_NONCE) }, 'latest']),
+  const [signerRes, authorityRes, nonceRes] = await Promise.all([
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_SIGNER) }, 'latest']),
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_AUTHORITY) }, 'latest']),
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_SIGNER_NONCE) }, 'latest']),
   ]);
-  const onchainSigner = decodeAddress(onchainSignerHex);
-  const onchainAuthority = decodeAddress(onchainAuthorityHex);
-  const signerNonce = BigInt(nonceHex);
+  const onchainSigner = decodeAddress(signerRes.result);
+  const onchainAuthority = decodeAddress(authorityRes.result);
+  const signerNonce = BigInt(nonceRes.result);
 
   if (authorityCallerAddress.toLowerCase() !== onchainAuthority.toLowerCase()) {
     throw new Error(
@@ -345,6 +355,7 @@ async function main() {
   });
 
   console.log('\nBaseVault Zero-Downtime Signer Rotation');
+  console.log(`  Instance:           ${args.instance}`);
   console.log(`  BaseVault:          ${vaultAddress} (chain ${chainId})`);
   console.log(`  Current signer:     ${onchainSigner}`);
   console.log(`  New signer:         ${plan.newSigner}`);
@@ -372,19 +383,19 @@ async function main() {
     console.log(`  Broadcast mode:     direct rotateSigner from authority ${senderAddress}`);
   }
 
-  const [txNonceHex, block, priorityHex, estGasHex] = await Promise.all([
-    rpcCall(rpcUrl, 'eth_getTransactionCount', [senderAddress, 'pending']),
-    rpcCall(rpcUrl, 'eth_getBlockByNumber', ['latest', false]),
-    rpcCall(rpcUrl, 'eth_maxPriorityFeePerGas', []).catch(() => '0x5f5e100'),
-    rpcCall(rpcUrl, 'eth_estimateGas', [{ from: senderAddress, to: vaultAddress, data: calldata }]),
+  const [txNonceRes, blockRes, priorityRes, estGasRes] = await Promise.all([
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_getTransactionCount', [senderAddress, 'pending']),
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_getBlockByNumber', ['latest', false]),
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_maxPriorityFeePerGas', []).catch(() => ({ result: '0x5f5e100' })),
+    rpcCallWithFailover(effectiveRpcUrls, 'eth_estimateGas', [{ from: senderAddress, to: vaultAddress, data: calldata }]),
   ]);
 
-  const baseFee = block?.baseFeePerGas ? BigInt(block.baseFeePerGas) : 100_000_000n;
-  const priority = BigInt(priorityHex) > 5_000_000n ? BigInt(priorityHex) : 5_000_000n;
-  const estGas = BigInt(estGasHex);
+  const baseFee = blockRes.result?.baseFeePerGas ? BigInt(blockRes.result.baseFeePerGas) : 100_000_000n;
+  const priority = BigInt(priorityRes.result) > 5_000_000n ? BigInt(priorityRes.result) : 5_000_000n;
+  const estGas = BigInt(estGasRes.result);
   const { rawTx, txHash } = signEip1559Tx(senderKey, {
     chainId,
-    nonce: BigInt(txNonceHex),
+    nonce: BigInt(txNonceRes.result),
     maxPriorityFeePerGas: priority,
     maxFeePerGas: baseFee * 2n + priority,
     gasLimit: estGas + estGas / 3n + 30_000n,
@@ -392,16 +403,19 @@ async function main() {
     data: calldata,
   });
 
-  const sentHash = (await rpcCall(rpcUrl, 'eth_sendRawTransaction', [rawTx])) || txHash;
+  const sentRes = await rpcCallWithFailover(effectiveRpcUrls, 'eth_sendRawTransaction', [rawTx]);
+  const sentHash = sentRes.result || txHash;
   console.log(`  Broadcasted tx:     ${sentHash}`);
-  const receipt = await waitForReceipt(rpcUrl, sentHash);
+  const receipt = await waitForReceipt(effectiveRpcUrls, sentHash);
   if (receipt.status !== '0x1') {
     throw new Error(`Rotation transaction reverted: ${sentHash}`);
   }
 
-  const verifiedSigner = decodeAddress(
-    await rpcCall(rpcUrl, 'eth_call', [{ to: vaultAddress, data: bytesToHex(SEL_SIGNER) }, 'latest']),
-  );
+  const verifiedRes = await rpcCallWithFailover(effectiveRpcUrls, 'eth_call', [
+    { to: vaultAddress, data: bytesToHex(SEL_SIGNER) },
+    'latest',
+  ]);
+  const verifiedSigner = decodeAddress(verifiedRes.result);
   if (verifiedSigner.toLowerCase() !== plan.newSigner.toLowerCase()) {
     throw new Error(`On-chain signer mismatch after rotation: ${verifiedSigner}`);
   }
@@ -419,35 +433,43 @@ async function main() {
     return;
   }
 
-  if (existsSync(CF_CONFIG_FILE)) {
-    const patched = patchCloudflareConfig(readFileSync(CF_CONFIG_FILE, 'utf8'), {
-      WITHDRAW_SIGNER_ADDRESS: plan.newSigner,
+  let deployEnv = {
+    ...process.env,
+    WORKER_NAME: args.instance,
+    WITHDRAW_SIGNER_ADDRESS: plan.newSigner,
+  };
+  if (instanceProfile) {
+    const updated = sanitizeInstanceProfile({
+      ...instanceProfile,
+      addresses: {
+        ...(instanceProfile.addresses || {}),
+        withdrawSignerAddress: plan.newSigner,
+        authorityAddress: plan.effectiveAuthorityAfter,
+      },
+      updatedAt: new Date().toISOString(),
     });
-    writeFileSync(CF_CONFIG_FILE, patched);
+    mkdirSync(dirname(instanceFile), { recursive: true });
+    writeFileSync(instanceFile, JSON.stringify(updated, null, 2) + '\n', { mode: 0o644 });
+    deployEnv = { ...process.env, ...buildInstanceDeployEnv(updated) };
   }
 
-  if (state.keys) {
-    state.keys.withdrawSignerKey = newSignerKey;
-    state.keys.withdrawSignerAddress = plan.newSigner;
-    if (state.contracts) state.contracts.withdrawSignerAddress = plan.newSigner;
-    writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
-  }
-
-  console.log('\nBuilding and deploying updated Worker + new WITHDRAW_SIGNER_KEY secret...');
-  execFileSync('pnpm', ['build'], { cwd: ROOT, stdio: 'inherit' });
-  const tmpSecrets = resolve(ROOT, `.basevault-rotate-secret-${process.pid}.json`);
+  console.log('\nBuilding and deploying updated Worker + new WITHDRAW_SIGNER_KEY secret (zero repo mutation)...');
+  execFileSync('pnpm', ['exec', 'cf', 'build'], { cwd: ROOT, env: deployEnv, stdio: 'inherit' });
+  const tmpSecrets = resolve(ROOT, `.basevault-rotate-secret-${args.instance}-${process.pid}.json`);
   writeFileSync(tmpSecrets, JSON.stringify({ WITHDRAW_SIGNER_KEY: newSignerKey }), { mode: 0o600 });
   try {
     execFileSync('pnpm', ['exec', 'cf', 'deploy', '--prebuilt', '--secrets-file', tmpSecrets], {
       cwd: ROOT,
+      env: deployEnv,
       stdio: 'inherit',
     });
   } finally {
     if (existsSync(tmpSecrets)) unlinkSync(tmpSecrets);
   }
 
-  const vaultUrl = args.vaultUrl || (mergedEnv.BASEVAULT_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = (mergedEnv.API_KEY || state.keys?.apiKey || '').trim();
+  const primaryDomain = instanceProfile?.domains?.[0] ? `https://${instanceProfile.domains[0]}` : '';
+  const vaultUrl = args.vaultUrl || (mergedEnv.BASEVAULT_URL || primaryDomain).trim().replace(/\/+$/, '');
+  const apiKey = (mergedEnv.API_KEY || legacyState.keys?.apiKey || '').trim();
   if (vaultUrl && apiKey) {
     console.log(`\nRe-signing any pending vouchers at ${vaultUrl}/api/v1/withdrawals/resign-pending ...`);
     const res = await fetch(`${vaultUrl}/api/v1/withdrawals/resign-pending`, {

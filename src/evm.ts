@@ -684,7 +684,9 @@ export class EvmRpcHttpError extends Error {
 }
 
 function isRetryableRpcFailure(error: unknown): boolean {
-  if (error instanceof EvmRpcHttpError) return error.status === 429 || error.status >= 500;
+  if (error instanceof EvmRpcHttpError) {
+    return error.status === 403 || error.status === 408 || error.status === 429 || error.status >= 500;
+  }
   return error instanceof TypeError;
 }
 
@@ -714,7 +716,9 @@ export class EvmRpcClient {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
         });
-        if (response.status === 429 || response.status >= 500) throw new EvmRpcHttpError(response.status);
+        if (response.status === 403 || response.status === 408 || response.status === 429 || response.status >= 500) {
+          throw new EvmRpcHttpError(response.status);
+        }
         if (!response.ok) throw new Error(`RPC HTTP ${response.status}`);
         const payload = (await response.json()) as {
           result?: T;

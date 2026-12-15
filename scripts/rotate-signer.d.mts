@@ -1,4 +1,5 @@
 export function parseRotateArgs(argv: string[]): {
+  instance: string;
   generate: boolean;
   onchainOnly: boolean;
   newAuthority: string;

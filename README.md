@@ -97,7 +97,7 @@ WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 ```
 
-`pnpm launch` completes everything in one resumable run: checks Cloudflare authentication (`cf auth login`), verifies gas balances before spending, deploys or resumes all 3 contracts via Foundry, finds or creates your Cloudflare D1 database, applies D1 migrations, builds (`cf build`), deploys the Worker + secrets atomically (`cf deploy`), and prints your live `API_KEY` and contract addresses.
+`pnpm launch` completes everything in one resumable run: checks Cloudflare authentication (`cf auth login`), verifies gas balances before spending, deploys or resumes all 3 contracts with zero-fork-RPC multi-endpoint failover, stores only public instance metadata under `.basevault-instances/<instance>.json` (never writing plaintext private keys to disk or mutating `cloudflare.config.ts`), provisions & migrates D1, builds (`cf build`), deploys the Worker + secrets atomically (`cf deploy`), and prints your live `API_KEY` and contract addresses. Pass `--instance <name> --domain <host>` to manage multiple isolated instances from one clean clone.
 
 ---
 

@@ -198,8 +198,8 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: true,
     defaultRpcUrls: [
       'https://mainnet.base.org',
-      'https://base-rpc.publicnode.com',
       'https://base.drpc.org',
+      'https://1rpc.io/base',
     ],
   },
   {
@@ -214,8 +214,8 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://arb1.arbitrum.io/rpc',
-      'https://arbitrum-one-rpc.publicnode.com',
       'https://arbitrum.drpc.org',
+      'https://1rpc.io/arb',
     ],
   },
   {
@@ -230,8 +230,8 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://mainnet.optimism.io',
-      'https://optimism-rpc.publicnode.com',
       'https://optimism.drpc.org',
+      'https://1rpc.io/op',
     ],
   },
   {
@@ -246,8 +246,7 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://polygon.drpc.org',
-      'https://1rpc.io/matic',
-      'https://polygon-bor-rpc.publicnode.com',
+      'https://polygon.gateway.tenderly.co',
     ],
   },
   {
@@ -261,8 +260,9 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     confirmationTag: 'safe',
     isBase: false,
     defaultRpcUrls: [
-      'https://ethereum-rpc.publicnode.com',
       'https://eth.drpc.org',
+      'https://rpc.flashbots.net',
+      'https://eth-pokt.nodies.app',
     ],
   },
   {
@@ -277,7 +277,8 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://api.avax.network/ext/bc/C/rpc',
-      'https://avalanche-c-chain-rpc.publicnode.com',
+      'https://avalanche.drpc.org',
+      'https://1rpc.io/avax/c',
     ],
   },
 ] as const;

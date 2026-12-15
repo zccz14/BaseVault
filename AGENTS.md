@@ -9,7 +9,7 @@ This guide is written for coding and operations AI Agents (Claude Code, Cursor, 
 1. **Never ask for, read, or store cold-wallet private keys.**
    - `AUTHORITY_ADDRESS` (cold signer-rotation authority) and `COLD_TREASURY_ADDRESS` (cold USDC overflow wallet) are **public `0x...` addresses only**.
 2. **Never commit secrets or private keys to Git.**
-   - `.env`, `.basevault-bootstrap.json`, and temporary secrets files must stay gitignored.
+   - `.env`, `.basevault-instances/`, `.basevault-bootstrap.json`, and temporary secrets files must stay gitignored (private keys are never written to disk by `pnpm launch`).
    - Use **2 separate EVM wallets**:
      - `WITHDRAW_SIGNER_KEY` (0 ETH; signs off-chain EIP-712 withdrawal vouchers only).
      - `RELAYER_ETH_KEY` (zero contract privileges; holds only small gas, ~$3 ETH on Base + ~$1–$2 per spoke chain).
