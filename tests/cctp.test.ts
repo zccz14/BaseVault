@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEPOSIT_RAILS,
   computeCctpFeeBreakdown,
   parseIrisAttestation,
   parseIrisForwardStatus,
@@ -49,5 +50,15 @@ describe('cctp helpers', () => {
       messageHex: '0x1234',
       attestationHex: '0xabcd',
     });
+  });
+
+  it('provides resilient default RPC pools without publicnode 403 endpoints', () => {
+    for (const rail of DEPOSIT_RAILS) {
+      expect(rail.defaultRpcUrls.length).toBeGreaterThanOrEqual(2);
+      for (const url of rail.defaultRpcUrls) {
+        expect(url).toMatch(/^https:\/\//);
+        expect(url).not.toContain('publicnode.com');
+      }
+    }
   });
 });

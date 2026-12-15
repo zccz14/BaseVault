@@ -9,5 +9,8 @@ contracts/broadcast/
 .env.*
 !.env.example
 .basevault-bootstrap.json
+.basevault-instances/
+.basevault-secrets-*.json
+.basevault-rotate-secret-*.json
 *.log
 .DS_Store

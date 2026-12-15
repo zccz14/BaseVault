@@ -97,7 +97,7 @@ WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch -- --base-only
 WITHDRAW_SIGNER_KEY=0x... RELAYER_ETH_KEY=0x... pnpm launch
 ```
 
-`pnpm launch` 全程零断点、可断点续跑：自动检测 Cloudflare 登录态（`cf auth login`）、预检各目标链 Gas、部署或跳过已部署的 3 个合约、自动查找或创建 Cloudflare D1 并执行迁移、`cf build` 并原子发布 Worker 与全部 Secrets，最后打印可直接接入业务的 `API_KEY` 与合约地址。
+`pnpm launch` 全程零断点、可断点续跑：自动检测 Cloudflare 登录态（`cf auth login`）、预检各目标链 Gas、采用 0 fork RPC + 多节点自动容错部署或跳过已部署的 3 个合约、仅在 `.basevault-instances/<instance>.json` 保存公开实例元信息（零明文私钥落盘、不污染 `cloudflare.config.ts` / `package.json`）、自动查找或创建 Cloudflare D1 并执行迁移、`cf build` 并原子发布 Worker 与全部 Secrets，最后打印可直接接入业务的 `API_KEY` 与合约地址。传入 `--instance <name> --domain <host>` 即可从同一份干净仓库独立部署多个生产实例。
 
 ---
 

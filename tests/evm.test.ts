@@ -144,4 +144,19 @@ describe('evm primitives', () => {
     await expect(revertClient.call('eth_call', [])).rejects.toThrow(EvmRpcError);
     expect(revertHits).toBe(1);
   });
+
+  it('fails over across multiple RPC endpoints on HTTP 403 and 408', async () => {
+    const calls: string[] = [];
+    const client = new EvmRpcClient(['https://forbid.test', 'https://timeout.test', 'https://ok.test'], async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === 'https://forbid.test') return new Response('archive token required', { status: 403 });
+      if (url === 'https://timeout.test') return new Response('request timeout', { status: 408 });
+      return Response.json({ jsonrpc: '2.0', id: 1, result: '0x2105' });
+    });
+
+    const chainId = await client.call<string>('eth_chainId', []);
+    expect(chainId).toBe('0x2105');
+    expect(calls).toEqual(['https://forbid.test', 'https://timeout.test', 'https://ok.test']);
+  });
 });

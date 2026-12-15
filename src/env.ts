@@ -109,13 +109,13 @@ export const DEFAULT_DEPOSIT_SWEEPER_INIT_CODE_HASH =
 
 const DEFAULT_BASE_RPC_URLS = [
   'https://mainnet.base.org',
-  'https://base-rpc.publicnode.com',
   'https://base.drpc.org',
+  'https://1rpc.io/base',
 ];
 
 const DEFAULT_BASE_SEPOLIA_RPC_URLS = [
   'https://sepolia.base.org',
-  'https://base-sepolia-rpc.publicnode.com',
+  'https://base-sepolia.drpc.org',
 ];
 
 const DEFAULT_AUTO_SWEEP_THRESHOLD_RAW = 50_000_000n; // $50.00
