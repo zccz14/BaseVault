@@ -76,11 +76,11 @@ describe('bootstrap (pnpm launch) helpers', () => {
       HOT_FLOAT_TARGET_RAW: '2000000000',
       WEBHOOK_URL: 'https://example.com/hook',
     });
-    expect(patched).toContain("BASE_VAULT_ADDRESS: bindings.text('0x1111111111111111111111111111111111111111')");
-    expect(patched).toContain("DEPOSIT_ENABLED_RAILS: bindings.text('base-usdc')");
-    expect(patched).toContain("COLD_TREASURY_ADDRESS: bindings.text('0x5555555555555555555555555555555555555555')");
-    expect(patched).toContain("HOT_FLOAT_MAX_RAW: bindings.text('5000000000')");
-    expect(patched).toContain("WEBHOOK_URL: bindings.text('https://example.com/hook')");
+    expect(patched).toContain("BASE_VAULT_ADDRESS: bindings.text(process.env.BASE_VAULT_ADDRESS?.trim() || '0x1111111111111111111111111111111111111111')");
+    expect(patched).toContain("process.env.DEPOSIT_ENABLED_RAILS?.trim() || 'base-usdc'");
+    expect(patched).toContain("COLD_TREASURY_ADDRESS: bindings.text(process.env.COLD_TREASURY_ADDRESS?.trim() || '0x5555555555555555555555555555555555555555')");
+    expect(patched).toContain("HOT_FLOAT_MAX_RAW: bindings.text(process.env.HOT_FLOAT_MAX_RAW?.trim() || '5000000000')");
+    expect(patched).toContain("WEBHOOK_URL: bindings.text(process.env.WEBHOOK_URL?.trim() || 'https://example.com/hook')");
   });
 
   it('plans signer rotation atomically in 2-wallet mode and preserves separate cold authority', () => {

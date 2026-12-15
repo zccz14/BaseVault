@@ -15,6 +15,29 @@ concurrency:
 jobs:
   verify-and-deploy:
     runs-on: ubuntu-latest
+    env:
+      WORKER_NAME: ${{ vars.WORKER_NAME }}
+      WORKER_DOMAINS: ${{ vars.WORKER_DOMAINS }}
+      D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+      D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
+      BASE_CHAIN_ID: ${{ vars.BASE_CHAIN_ID }}
+      BASE_RPC_URL: ${{ vars.BASE_RPC_URL }}
+      BASE_USDC_ADDRESS: ${{ vars.BASE_USDC_ADDRESS }}
+      BASE_EXPLORER_URL: ${{ vars.BASE_EXPLORER_URL }}
+      BASE_VAULT_ADDRESS: ${{ vars.BASE_VAULT_ADDRESS }}
+      DEPOSIT_ROUTER_ADDRESS: ${{ vars.DEPOSIT_ROUTER_ADDRESS }}
+      DEPOSIT_SWEEPER_INIT_CODE_HASH: ${{ vars.DEPOSIT_SWEEPER_INIT_CODE_HASH }}
+      WITHDRAW_SIGNER_ADDRESS: ${{ vars.WITHDRAW_SIGNER_ADDRESS }}
+      CCTP_ROUTER_ADDRESS: ${{ vars.CCTP_ROUTER_ADDRESS }}
+      CCTP_TOKEN_MESSENGER_ADDRESS: ${{ vars.CCTP_TOKEN_MESSENGER_ADDRESS }}
+      CCTP_MESSAGE_TRANSMITTER_ADDRESS: ${{ vars.CCTP_MESSAGE_TRANSMITTER_ADDRESS }}
+      CCTP_IRIS_API_URL: ${{ vars.CCTP_IRIS_API_URL }}
+      DEPOSIT_ENABLED_RAILS: ${{ vars.DEPOSIT_ENABLED_RAILS }}
+      AUTO_SWEEP_THRESHOLD_RAW: ${{ vars.AUTO_SWEEP_THRESHOLD_RAW }}
+      COLD_TREASURY_ADDRESS: ${{ vars.COLD_TREASURY_ADDRESS }}
+      HOT_FLOAT_MAX_RAW: ${{ vars.HOT_FLOAT_MAX_RAW }}
+      HOT_FLOAT_TARGET_RAW: ${{ vars.HOT_FLOAT_TARGET_RAW }}
+      WEBHOOK_URL: ${{ vars.WEBHOOK_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,5 +58,27 @@ jobs:
             echo "CLOUDFLARE_API_TOKEN secret not set; skipping deploy."
             exit 0
           fi
-          pnpm db:migrate
+          DB_ID="${D1_DATABASE_ID:-00000000-0000-4000-8000-000000000000}"
+          pnpm exec cf d1 migrations apply "$DB_ID" --dir migrations
           pnpm exec cf deploy --prebuilt --force
+      - name: Smoke test deployed domain (when WORKER_DOMAINS is configured)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$WORKER_DOMAINS" ]; then
+            exit 0
+          fi
+          FIRST_DOMAIN="$(printf '%s' "$WORKER_DOMAINS" | cut -d',' -f1 | xargs)"
+          for attempt in $(seq 1 12); do
+            health="$(curl -sS --max-time 15 "https://${FIRST_DOMAIN}/api/v1/health" || true)"
+            case "$health" in
+              *'"ok":true'*)
+                echo "Health OK on https://${FIRST_DOMAIN}: $health"
+                exit 0
+                ;;
+            esac
+            echo "Attempt $attempt waiting for https://${FIRST_DOMAIN}/api/v1/health..."
+            sleep 5
+          done
+          echo "::error::Health check failed on https://${FIRST_DOMAIN}/api/v1/health"
+          exit 1
