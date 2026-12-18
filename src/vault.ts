@@ -7,10 +7,14 @@
  */
 import {
   BASE_USDC_RAIL,
+  CCTP_FAST_FINALITY_THRESHOLD,
   CCTP_FORWARD_HOOK_DATA,
+  CCTP_STANDARD_FINALITY_THRESHOLD,
+  DEFAULT_CCTP_SPEED,
   MIN_CCTP_RECEIVE_USDC_RAW,
   fetchCctpFeeQuote,
   findWithdrawalRail,
+  type CctpSpeed,
   type WithdrawalRailSpec,
 } from './cctp';
 import { vaultConfig, type Env, type VaultConfig } from './env';
@@ -118,6 +122,7 @@ export type DepositSlotSyncResult = {
 
 export type CctpWithdrawalQuote = {
   rail: string;
+  speed: CctpSpeed;
   destination_domain: number;
   amount_usdc_raw: number;
   protocol_fee_bps: number;
@@ -235,6 +240,12 @@ function parseWithdrawalMode(raw: unknown): WithdrawalMode {
   if (raw === 'self') return 'self';
   if (raw === undefined || raw === 'relay') return 'relay';
   fail(400, 'invalid_mode', 'mode must be "relay" or "self"');
+}
+
+function parseCctpSpeed(raw: unknown): CctpSpeed {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_CCTP_SPEED;
+  if (raw === 'standard' || raw === 'fast') return raw;
+  fail(400, 'invalid_speed', 'speed must be "standard" or "fast"');
 }
 
 function parseWithdrawalRail(raw: unknown): WithdrawalRailSpec {
@@ -508,7 +519,7 @@ export function buildVoucherPayload(
 
 export async function quoteCctpWithdrawal(
   env: Env,
-  input: { rail: unknown; amount_usdc_raw: unknown },
+  input: { rail: unknown; amount_usdc_raw: unknown; speed?: unknown },
   options: { fetcher?: typeof fetch } = {},
 ): Promise<CctpWithdrawalQuote> {
   const cfg = requireVaultEnabled(env);
@@ -520,10 +531,11 @@ export async function quoteCctpWithdrawal(
     fail(503, 'cctp_not_configured', 'CCTP_ROUTER_ADDRESS is not configured');
   }
   const amountRaw = parseUsdcRawAmount(input.amount_usdc_raw, 1);
+  const speed = parseCctpSpeed(input.speed);
 
   let breakdown;
   try {
-    breakdown = await fetchCctpFeeQuote(cfg.cctpIrisApiUrl, spec.cctpDomain, BigInt(amountRaw), options.fetcher);
+    breakdown = await fetchCctpFeeQuote(cfg.cctpIrisApiUrl, spec.cctpDomain, BigInt(amountRaw), speed, options.fetcher);
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Circle Iris fee quote unavailable';
     fail(502, 'cctp_quote_failed', msg);
@@ -542,6 +554,7 @@ export async function quoteCctpWithdrawal(
 
   return {
     rail: spec.rail,
+    speed: breakdown.speed,
     destination_domain: spec.cctpDomain,
     amount_usdc_raw: amountRaw,
     protocol_fee_bps: breakdown.protocolFeeBps,
@@ -590,6 +603,7 @@ export async function createWithdrawal(
     id: unknown;
     rail?: unknown;
     mode?: unknown;
+    speed?: unknown;
     recipient: unknown;
     amount_usdc_raw: unknown;
   },
@@ -599,6 +613,7 @@ export async function createWithdrawal(
   const id = parseWithdrawalId(input.id);
   const spec = parseWithdrawalRail(input.rail);
   const mode = parseWithdrawalMode(input.mode);
+  const speed = parseCctpSpeed(input.speed);
   const recipient = parseRecipientAddress(input.recipient);
   const amountUsdcRaw = parseUsdcRawAmount(input.amount_usdc_raw, 1);
 
@@ -608,11 +623,14 @@ export async function createWithdrawal(
 
   const existing = await env.DB.prepare('SELECT * FROM withdrawals WHERE id = ?').bind(id).first<WithdrawalRow>();
   if (existing) {
+    const explicitSpeedProvided = input.speed !== undefined && input.speed !== null && input.speed !== '';
+    const expectedFinality = speed === 'fast' ? CCTP_FAST_FINALITY_THRESHOLD : CCTP_STANDARD_FINALITY_THRESHOLD;
     if (
       existing.rail !== spec.rail ||
       existing.mode !== mode ||
       existing.recipient !== recipient ||
-      existing.amount_usdc_raw !== amountUsdcRaw
+      existing.amount_usdc_raw !== amountUsdcRaw ||
+      (spec.isCctp && explicitSpeedProvided && existing.cctp_min_finality !== expectedFinality)
     ) {
       fail(409, 'idempotency_conflict', `Withdrawal id "${id}" already exists with different parameters`);
     }
@@ -626,7 +644,7 @@ export async function createWithdrawal(
     }
     cctpQuote = await quoteCctpWithdrawal(
       env,
-      { rail: spec.rail, amount_usdc_raw: amountUsdcRaw },
+      { rail: spec.rail, amount_usdc_raw: amountUsdcRaw, speed },
       { fetcher: options.fetcher },
     );
   }

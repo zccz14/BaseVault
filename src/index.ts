@@ -157,9 +157,11 @@ app.get('/api/v1/reserve', async (c) => {
 app.get('/api/v1/cctp/quote', async (c) => {
   const rail = c.req.query('rail');
   const amountRaw = c.req.query('amount_usdc_raw');
+  const speed = c.req.query('speed');
   const quote = await quoteCctpWithdrawal(c.env, {
     rail,
     amount_usdc_raw: amountRaw ? Number(amountRaw) : undefined,
+    speed,
   });
   return c.json(quote, 200, { 'Cache-Control': 'no-store' });
 });
@@ -217,6 +219,7 @@ authed.post('/withdrawals', async (c) => {
     id?: unknown;
     rail?: unknown;
     mode?: unknown;
+    speed?: unknown;
     recipient?: unknown;
     amount_usdc_raw?: unknown;
   } | null;
@@ -228,6 +231,7 @@ authed.post('/withdrawals', async (c) => {
     id: body.id,
     rail: body.rail,
     mode: body.mode,
+    speed: body.speed,
     recipient: body.recipient,
     amount_usdc_raw: body.amount_usdc_raw,
   });
