@@ -121,10 +121,12 @@ export type WithdrawalItem = {
 };
 
 export type CctpSpeed = 'standard' | 'fast';
+export type CctpDelivery = 'relayer' | 'forwarding';
 
 export type CctpQuote = {
   rail: string;
   speed: CctpSpeed;
+  delivery?: CctpDelivery;
   amount_usdc_raw: number;
   protocol_fee_bps: number;
   protocol_fee_usdc_raw: number;

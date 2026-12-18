@@ -9,11 +9,13 @@ import {
   BASE_USDC_RAIL,
   CCTP_FAST_FINALITY_THRESHOLD,
   CCTP_FORWARD_HOOK_DATA,
+  CCTP_SELF_RELAYED_HOOK_DATA,
   CCTP_STANDARD_FINALITY_THRESHOLD,
   DEFAULT_CCTP_SPEED,
   MIN_CCTP_RECEIVE_USDC_RAW,
   fetchCctpFeeQuote,
   findWithdrawalRail,
+  type CctpDelivery,
   type CctpSpeed,
   type WithdrawalRailSpec,
 } from './cctp';
@@ -123,6 +125,7 @@ export type DepositSlotSyncResult = {
 export type CctpWithdrawalQuote = {
   rail: string;
   speed: CctpSpeed;
+  delivery: CctpDelivery;
   destination_domain: number;
   amount_usdc_raw: number;
   protocol_fee_bps: number;
@@ -517,9 +520,13 @@ export function buildVoucherPayload(
   return base;
 }
 
+function canSelfRelayCctpRail(cfg: VaultConfig, rail: string): boolean {
+  return cfg.relayEnabled && cfg.depositRails.some((r) => !r.isBase && r.rail === rail);
+}
+
 export async function quoteCctpWithdrawal(
   env: Env,
-  input: { rail: unknown; amount_usdc_raw: unknown; speed?: unknown },
+  input: { rail: unknown; amount_usdc_raw: unknown; speed?: unknown; mode?: unknown },
   options: { fetcher?: typeof fetch } = {},
 ): Promise<CctpWithdrawalQuote> {
   const cfg = requireVaultEnabled(env);
@@ -532,6 +539,36 @@ export async function quoteCctpWithdrawal(
   }
   const amountRaw = parseUsdcRawAmount(input.amount_usdc_raw, 1);
   const speed = parseCctpSpeed(input.speed);
+  const mode = parseWithdrawalMode(input.mode);
+
+  // Default Standard Transfer on enabled Relayer rails uses BaseVault's own stateless Relayer to call
+  // MessageTransmitterV2.receiveMessage on the destination chain: 0 bps protocol fee, $0 forwarding fee,
+  // and 100% exact destination mint equal to amount_usdc_raw.
+  if (speed === 'standard' && mode === 'relay' && canSelfRelayCctpRail(cfg, spec.rail)) {
+    if (amountRaw < MIN_CCTP_RECEIVE_USDC_RAW) {
+      fail(
+        400,
+        'amount_below_cctp_fee',
+        `Amount is below the minimum cross-chain withdrawal for ${spec.name} (minimum: $${(MIN_CCTP_RECEIVE_USDC_RAW / 1e6).toFixed(2)})`,
+      );
+    }
+    return {
+      rail: spec.rail,
+      speed: 'standard',
+      delivery: 'relayer',
+      destination_domain: spec.cctpDomain,
+      amount_usdc_raw: amountRaw,
+      protocol_fee_bps: 0,
+      protocol_fee_usdc_raw: 0,
+      forward_fee_usdc_raw: 0,
+      estimated_cctp_fee_usdc_raw: 0,
+      max_fee_usdc_raw: 0,
+      min_finality_threshold: CCTP_STANDARD_FINALITY_THRESHOLD,
+      estimated_receive_usdc_raw: amountRaw,
+      min_receive_usdc_raw: amountRaw,
+      estimated_seconds: 900,
+    };
+  }
 
   let breakdown;
   try {
@@ -555,6 +592,7 @@ export async function quoteCctpWithdrawal(
   return {
     rail: spec.rail,
     speed: breakdown.speed,
+    delivery: 'forwarding',
     destination_domain: spec.cctpDomain,
     amount_usdc_raw: amountRaw,
     protocol_fee_bps: breakdown.protocolFeeBps,
@@ -644,7 +682,7 @@ export async function createWithdrawal(
     }
     cctpQuote = await quoteCctpWithdrawal(
       env,
-      { rail: spec.rail, amount_usdc_raw: amountUsdcRaw, speed },
+      { rail: spec.rail, amount_usdc_raw: amountUsdcRaw, speed, mode },
       { fetcher: options.fetcher },
     );
   }
@@ -654,7 +692,11 @@ export async function createWithdrawal(
   const cctpDestDomain = cctpQuote ? cctpQuote.destination_domain : null;
   const cctpMaxFeeRaw = cctpQuote ? cctpQuote.max_fee_usdc_raw : null;
   const cctpMinFinality = cctpQuote ? cctpQuote.min_finality_threshold : null;
-  const cctpHookData = cctpQuote ? CCTP_FORWARD_HOOK_DATA : null;
+  const cctpHookData = cctpQuote
+    ? cctpQuote.delivery === 'relayer'
+      ? CCTP_SELF_RELAYED_HOOK_DATA
+      : CCTP_FORWARD_HOOK_DATA
+    : null;
 
   const withdrawIdHex = cctpQuote
     ? computeCctpWithdrawId({

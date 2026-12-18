@@ -12,8 +12,10 @@
  *     polling `POST /api/v1/withdrawals/:id/refresh` or `POST /api/v1/relayer/tick`.
  */
 import {
+  BASE_CCTP_DOMAIN,
   BASE_USDC_RAIL,
   CCTP_FORWARD_HOOK_DATA,
+  CCTP_SELF_RELAYED_HOOK_DATA,
   fetchCctpAttestation,
   fetchCctpForwardStatus,
 } from './cctp';
@@ -56,7 +58,7 @@ export type RelayerTickResult = {
 const MAX_SWEEP_BATCH = 20;
 const RESUBMIT_TIMEOUT_SECONDS = 60;
 const CHAIN_LEASE_SECONDS = 20;
-const CCTP_WITHDRAW_MAX_AGE_SECONDS = 3_600;
+const CCTP_WITHDRAW_MAX_AGE_SECONDS = 7_200;
 const CCTP_SWEEP_MAX_AGE_SECONDS = 7_200;
 
 function defaultRpcFactory(url: string | string[]): EvmRpcClient {
@@ -88,6 +90,10 @@ function isCctpRow(row: WithdrawalRow): boolean {
     row.cctp_max_fee_raw !== null &&
     row.cctp_min_finality !== null
   );
+}
+
+function isSelfRelayedCctpRow(row: WithdrawalRow): boolean {
+  return isCctpRow(row) && (row.cctp_hook_data === CCTP_SELF_RELAYED_HOOK_DATA || row.cctp_hook_data === '');
 }
 
 async function acquireChainLease(db: D1Database, chainId: bigint): Promise<string | null> {
@@ -255,10 +261,25 @@ async function updateWithdrawalRow(
     txHash: string | null;
     lastError: string | null;
     cctpDestTxHash?: string | null;
+    clearCctpDestTxHash?: boolean;
     cctpForwardState?: string | null;
   },
 ): Promise<void> {
   const now = nowSeconds();
+  if (patch.clearCctpDestTxHash) {
+    await db
+      .prepare(
+        `UPDATE withdrawals
+            SET status = ?, tx_hash = ?, last_error = ?,
+                cctp_dest_tx_hash = NULL,
+                cctp_forward_state = ?,
+                updated_at = ?
+          WHERE id = ?`,
+      )
+      .bind(patch.status, patch.txHash, patch.lastError, patch.cctpForwardState ?? null, now, id)
+      .run();
+    return;
+  }
   if (patch.cctpDestTxHash !== undefined || patch.cctpForwardState !== undefined) {
     await db
       .prepare(
@@ -354,6 +375,188 @@ async function syncCctpForwarding(
   return { status: 'submitted', tx_hash: sourceTxHash, last_error: null };
 }
 
+/**
+ * Advance a 0-fee self-relayed Standard CCTP withdrawal after the Base burn tx confirms:
+ *   1. If destination receiveMessage tx is already broadcast, check receipt (confirm or retry on revert/timeout).
+ *   2. Poll Circle Iris for the Standard attestation on Base (domain 6).
+ *   3. Acquire the destination chain D1 lease and broadcast MessageTransmitterV2.receiveMessage(message, attestation).
+ */
+async function syncSelfRelayedCctpMint(
+  env: Env,
+  row: WithdrawalRow,
+  cfg: VaultConfig,
+  sourceTxHash: string,
+  relayerKey: string,
+  rpcFactory: (url: string | string[]) => EvmRpcClient,
+  fetcher: typeof fetch,
+): Promise<SubmitResult> {
+  const destRail = cfg.depositRails.find((r) => !r.isBase && r.rail === row.rail);
+  if (!destRail) {
+    const msg = `Destination rail "${row.rail}" is not enabled for self-relaying; user can still claim permissionlessly via Iris attestation`;
+    await updateWithdrawalRow(env.DB, row.id, {
+      status: 'submitted',
+      txHash: sourceTxHash,
+      lastError: msg,
+      cctpForwardState: 'PENDING',
+    });
+    return { status: 'submitted', tx_hash: sourceTxHash, last_error: msg };
+  }
+
+  const destRpc = rpcFactory(destRail.rpcUrls);
+  let currentDestHash = row.cctp_dest_tx_hash;
+
+  try {
+    if (currentDestHash) {
+      const receipt = await destRpc.getTransactionReceipt(currentDestHash);
+      if (receipt) {
+        if (receipt.status === '0x1') {
+          await updateWithdrawalRow(env.DB, row.id, {
+            status: 'confirmed',
+            txHash: sourceTxHash,
+            lastError: null,
+            cctpDestTxHash: currentDestHash,
+            cctpForwardState: 'CONFIRMED',
+          });
+          await notifyConfirmed(env, row, sourceTxHash, currentDestHash, fetcher);
+          return { status: 'confirmed', tx_hash: sourceTxHash, last_error: null };
+        }
+        await resetStoredNonce(env.DB, destRail.chainId);
+        await updateWithdrawalRow(env.DB, row.id, {
+          status: 'submitted',
+          txHash: sourceTxHash,
+          lastError: 'destination_mint_reverted',
+          clearCctpDestTxHash: true,
+          cctpForwardState: 'PENDING',
+        });
+        currentDestHash = null;
+      } else if (nowSeconds() - row.updated_at < RESUBMIT_TIMEOUT_SECONDS) {
+        return { status: 'submitted', tx_hash: sourceTxHash, last_error: null };
+      } else {
+        await resetStoredNonce(env.DB, destRail.chainId);
+        await updateWithdrawalRow(env.DB, row.id, {
+          status: 'submitted',
+          txHash: sourceTxHash,
+          lastError: null,
+          clearCctpDestTxHash: true,
+          cctpForwardState: 'PENDING',
+        });
+        currentDestHash = null;
+      }
+    }
+
+    const att = await fetchCctpAttestation(cfg.cctpIrisApiUrl, BASE_CCTP_DOMAIN, sourceTxHash, fetcher);
+    if (!att.ready) {
+      await updateWithdrawalRow(env.DB, row.id, {
+        status: 'submitted',
+        txHash: sourceTxHash,
+        lastError: null,
+        cctpForwardState: 'PENDING',
+      });
+      return { status: 'submitted', tx_hash: sourceTxHash, last_error: null };
+    }
+
+    const leased = await withChainLease(env.DB, destRail.chainId, async (): Promise<SubmitResult> => {
+      const fresh = await loadWithdrawalRow(env.DB, row.id);
+      if (!fresh) return { status: 'failed', tx_hash: null, last_error: 'record_not_found' };
+      if (fresh.status === 'confirmed') {
+        return { status: 'confirmed', tx_hash: fresh.tx_hash, last_error: null };
+      }
+      if (fresh.cctp_dest_tx_hash && fresh.cctp_dest_tx_hash !== currentDestHash) {
+        return { status: fresh.status, tx_hash: sourceTxHash, last_error: fresh.last_error };
+      }
+
+      const calldata = encodeReceiveMessageCall(att.messageHex, att.attestationHex);
+      const relayerAddress = evmAddressFromPrivateKey(relayerKey);
+      const [estimatedGas, feeParams, nonce] = await Promise.all([
+        destRpc.estimateGas(relayerAddress, cfg.cctpMessageTransmitterAddress, calldata),
+        destRpc.getFeeParams(),
+        allocateNonce(env.DB, destRpc, relayerAddress, destRail.chainId),
+      ]);
+      const gasLimit = estimatedGas + estimatedGas / 3n + 30_000n;
+      const { rawTx, txHash } = signEip1559Transaction(relayerKey, {
+        chainId: destRail.chainId,
+        nonce,
+        maxPriorityFeePerGas: feeParams.maxPriorityFeePerGas,
+        maxFeePerGas: feeParams.maxFeePerGas,
+        gasLimit: gasLimit > 160_000n ? gasLimit : 160_000n,
+        to: cfg.cctpMessageTransmitterAddress,
+        data: calldata,
+      });
+
+      const sentHash = await destRpc.sendRawTransaction(rawTx);
+      const finalDestHash = sentHash || txHash;
+      await recordNonceUsed(env.DB, nonce, destRail.chainId);
+
+      const instantReceipt = await destRpc.getTransactionReceipt(finalDestHash).catch(() => null);
+      if (instantReceipt && instantReceipt.status === '0x1') {
+        await updateWithdrawalRow(env.DB, row.id, {
+          status: 'confirmed',
+          txHash: sourceTxHash,
+          lastError: null,
+          cctpDestTxHash: finalDestHash,
+          cctpForwardState: 'CONFIRMED',
+        });
+        await notifyConfirmed(env, fresh, sourceTxHash, finalDestHash, fetcher);
+        return { status: 'confirmed', tx_hash: sourceTxHash, last_error: null };
+      }
+
+      await updateWithdrawalRow(env.DB, row.id, {
+        status: 'submitted',
+        txHash: sourceTxHash,
+        lastError: null,
+        cctpDestTxHash: finalDestHash,
+        cctpForwardState: 'PENDING',
+      });
+      return { status: 'submitted', tx_hash: sourceTxHash, last_error: null };
+    });
+
+    if (!leased.acquired) {
+      return { status: 'submitted', tx_hash: sourceTxHash, last_error: row.last_error };
+    }
+    return leased.value;
+  } catch (error) {
+    const msg = errorSummary(error);
+    // RECOVERY: MessageTransmitterV2 reverts with "Nonce already used" if already minted on destination.
+    if (isNonceAlreadyUsedCctpError(msg)) {
+      await updateWithdrawalRow(env.DB, row.id, {
+        status: 'confirmed',
+        txHash: sourceTxHash,
+        lastError: null,
+        cctpDestTxHash: currentDestHash,
+        cctpForwardState: 'CONFIRMED',
+      });
+      await notifyConfirmed(env, row, sourceTxHash, currentDestHash, fetcher);
+      return { status: 'confirmed', tx_hash: sourceTxHash, last_error: null };
+    }
+    if (isNonceOrMempoolError(msg)) {
+      await resetStoredNonce(env.DB, destRail.chainId);
+    }
+    logError('relayer_cctp_dest_mint_failed', error, { id: row.id, rail: row.rail, sourceTxHash });
+    await updateWithdrawalRow(env.DB, row.id, {
+      status: 'submitted',
+      txHash: sourceTxHash,
+      lastError: msg.slice(0, 400),
+      cctpForwardState: 'PENDING',
+    });
+    return { status: 'submitted', tx_hash: sourceTxHash, last_error: msg.slice(0, 400) };
+  }
+}
+
+async function syncCctpDestination(
+  env: Env,
+  row: WithdrawalRow,
+  cfg: VaultConfig,
+  sourceTxHash: string,
+  relayerKey: string,
+  rpcFactory: (url: string | string[]) => EvmRpcClient,
+  fetcher: typeof fetch,
+): Promise<SubmitResult> {
+  if (isSelfRelayedCctpRow(row)) {
+    return syncSelfRelayedCctpMint(env, row, cfg, sourceTxHash, relayerKey, rpcFactory, fetcher);
+  }
+  return syncCctpForwarding(env, row, cfg, sourceTxHash, fetcher);
+}
+
 function buildWithdrawalCall(
   cfg: VaultConfig & { vaultAddress: string; depositRouterAddress: string },
   row: WithdrawalRow,
@@ -439,7 +642,7 @@ export async function processWithdrawal(
 
   try {
     if (cctp && currentTxHash && row.cctp_forward_state) {
-      return await syncCctpForwarding(env, row, cfg, currentTxHash, fetcher);
+      return await syncCctpDestination(env, row, cfg, currentTxHash, relayerKey, rpcFactory, fetcher);
     }
 
     const alreadyDone = cctp
@@ -454,7 +657,7 @@ export async function processWithdrawal(
           lastError: null,
           cctpForwardState: 'PENDING',
         });
-        return await syncCctpForwarding(env, row, cfg, currentTxHash, fetcher);
+        return await syncCctpDestination(env, row, cfg, currentTxHash, relayerKey, rpcFactory, fetcher);
       }
       await updateWithdrawalRow(env.DB, id, { status: 'confirmed', txHash: currentTxHash, lastError: null });
       await notifyConfirmed(env, row, currentTxHash, null, fetcher);
@@ -473,7 +676,7 @@ export async function processWithdrawal(
               lastError: null,
               cctpForwardState: 'PENDING',
             });
-            return await syncCctpForwarding(env, row, cfg, currentTxHash, fetcher);
+            return await syncCctpDestination(env, row, cfg, currentTxHash, relayerKey, rpcFactory, fetcher);
           }
           await updateWithdrawalRow(env.DB, id, { status: 'confirmed', txHash: currentTxHash, lastError: null });
           await notifyConfirmed(env, row, currentTxHash, null, fetcher);
@@ -564,7 +767,7 @@ export async function processWithdrawal(
             lastError: null,
             cctpForwardState: 'PENDING',
           });
-          return await syncCctpForwarding(env, fresh, cfg, finalHash, fetcher);
+          return await syncCctpDestination(env, fresh, cfg, finalHash, relayerKey, rpcFactory, fetcher);
         }
         await updateWithdrawalRow(env.DB, id, { status: 'confirmed', txHash: finalHash, lastError: null });
         await notifyConfirmed(env, fresh, finalHash, null, fetcher);

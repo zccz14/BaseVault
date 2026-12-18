@@ -25,11 +25,14 @@ export const TESTNET_CCTP_IRIS_API_URL = 'https://iris-api-sandbox.circle.com';
  */
 export const CCTP_FORWARD_HOOK_DATA =
   '0x636374702d666f72776172640000000000000000000000000000000000000000';
+/** Empty hookData for 0-fee self-relayed Standard CCTP withdrawals (BaseVault Relayer calls receiveMessage on destination). */
+export const CCTP_SELF_RELAYED_HOOK_DATA = '0x';
 
 export const CCTP_FAST_FINALITY_THRESHOLD = 1000;
 export const CCTP_STANDARD_FINALITY_THRESHOLD = 2000;
 
 export type CctpSpeed = 'standard' | 'fast';
+export type CctpDelivery = 'relayer' | 'forwarding';
 export const DEFAULT_CCTP_SPEED: CctpSpeed = 'standard';
 
 /** Minimum estimated net receive on destination chain after CCTP fees: $0.10 (100,000 raw USDC). */
