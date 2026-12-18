@@ -683,23 +683,64 @@ export class EvmRpcHttpError extends Error {
   }
 }
 
+const DEFAULT_RPC_TIMEOUT_MS = 10_000;
+
+const DETERMINISTIC_EVM_ERROR_RE =
+  /execution reverted|\brevert\b|out of gas|insufficient funds|nonce too low|already known|replacement transaction underpriced|intrinsic gas too low|max fee per gas less than block base fee/i;
+
+const NODE_CAPABILITY_PARAM_ERROR_RE =
+  /archive|historical|pruned|not available|not supported|block not found|personal token|api key|unregistered|whitelisted/i;
+
 function isRetryableRpcFailure(error: unknown): boolean {
   if (error instanceof EvmRpcHttpError) {
-    return error.status === 403 || error.status === 408 || error.status === 429 || error.status >= 500;
+    return (
+      error.status === 401 ||
+      error.status === 403 ||
+      error.status === 408 ||
+      error.status === 429 ||
+      error.status >= 500
+    );
   }
-  return error instanceof TypeError;
+  if (error instanceof EvmRpcError) {
+    // Never fail over on deterministic Solidity reverts or transaction/nonce rejections.
+    if (error.code === 3 || DETERMINISTIC_EVM_ERROR_RE.test(error.message)) {
+      return false;
+    }
+    // Node/provider-specific JSON-RPC errors (e.g. -32000 historical state not available,
+    // -32005/-32011 rate limits, -32601 method not whitelisted, -32603 internal error).
+    if (
+      (error.code <= -32000 && error.code >= -32099) ||
+      error.code === -32601 ||
+      error.code === -32603
+    ) {
+      return true;
+    }
+    if (error.code === -32602 && NODE_CAPABILITY_PARAM_ERROR_RE.test(error.message)) {
+      return true;
+    }
+    return false;
+  }
+  if (error instanceof TypeError || error instanceof SyntaxError) {
+    return true;
+  }
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return true;
+  }
+  return false;
 }
 
 export class EvmRpcClient {
   private readonly urls: string[];
   private readonly fetcher: typeof fetch;
+  private readonly timeoutMs: number;
   private nextId = 1;
   private preferred = 0;
 
-  constructor(url: string | string[], fetcher: typeof fetch = fetch) {
+  constructor(url: string | string[], fetcher: typeof fetch = fetch, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
     const list = (Array.isArray(url) ? url : [url]).map((item) => item.trim()).filter((item) => item.length > 0);
     if (list.length === 0) throw new Error('EvmRpcClient requires at least one RPC URL');
     this.urls = list;
+    this.timeoutMs = timeoutMs;
     // Bind global workerd fetch safely by wrapping in an arrow function.
     this.fetcher = (input, init) => fetcher(input, init);
   }
@@ -711,12 +752,22 @@ export class EvmRpcClient {
       const url = this.urls[index]!;
       const id = this.nextId++;
       try {
-        const response = await this.fetcher(url, {
+        const init: RequestInit = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-        });
-        if (response.status === 403 || response.status === 408 || response.status === 429 || response.status >= 500) {
+        };
+        if (this.timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          init.signal = AbortSignal.timeout(this.timeoutMs);
+        }
+        const response = await this.fetcher(url, init);
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500
+        ) {
           throw new EvmRpcHttpError(response.status);
         }
         if (!response.ok) throw new Error(`RPC HTTP ${response.status}`);

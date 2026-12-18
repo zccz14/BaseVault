@@ -159,4 +159,74 @@ describe('evm primitives', () => {
     expect(chainId).toBe('0x2105');
     expect(calls).toEqual(['https://forbid.test', 'https://timeout.test', 'https://ok.test']);
   });
+
+  it('fails over on node-level JSON-RPC errors (historical state unavailable, method unsupported, rate limit, timeout) while stopping on deterministic tx/revert errors', async () => {
+    const calls: string[] = [];
+    const client = new EvmRpcClient(
+      [
+        'https://pruned.test',
+        'https://archive-gated.test',
+        'https://unwhitelisted.test',
+        'https://html-200.test',
+        'https://slow.test',
+        'https://healthy.test',
+      ],
+      async (input) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === 'https://pruned.test') {
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32000, message: 'historical state 0xabc is not available' },
+          });
+        }
+        if (url === 'https://archive-gated.test') {
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32602, message: 'Archive requests require a personal token' },
+          });
+        }
+        if (url === 'https://unwhitelisted.test') {
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32601, message: 'rpc method is not whitelisted' },
+          });
+        }
+        if (url === 'https://html-200.test') {
+          return new Response('<html>gateway error</html>', { status: 200 });
+        }
+        if (url === 'https://slow.test') {
+          const err = new Error('The operation timed out');
+          err.name = 'TimeoutError';
+          throw err;
+        }
+        return Response.json({ jsonrpc: '2.0', id: 1, result: '0x989680' });
+      },
+    );
+
+    const result = await client.call<string>('eth_call', [{ to: TEST_ADDR, data: '0x' }, 'safe']);
+    expect(result).toBe('0x989680');
+    expect(calls).toEqual([
+      'https://pruned.test',
+      'https://archive-gated.test',
+      'https://unwhitelisted.test',
+      'https://html-200.test',
+      'https://slow.test',
+      'https://healthy.test',
+    ]);
+
+    // Deterministic nonce/funds errors under -32000 must NOT retry other endpoints
+    for (const message of ['nonce too low', 'insufficient funds for gas * price + value', 'execution reverted: bad sig']) {
+      let hits = 0;
+      const detClient = new EvmRpcClient(['https://n1.test', 'https://n2.test'], async () => {
+        hits += 1;
+        return Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message } });
+      });
+      await expect(detClient.call('eth_sendRawTransaction', ['0x02'])).rejects.toThrow(EvmRpcError);
+      expect(hits).toBe(1);
+    }
+  });
 });

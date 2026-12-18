@@ -88,6 +88,11 @@ describe('cctp helpers', () => {
       for (const url of rail.defaultRpcUrls) {
         expect(url).toMatch(/^https:\/\//);
         expect(url).not.toContain('publicnode.com');
+        expect(url).not.toContain('rpc.flashbots.net');
+        if (rail.rail === 'arb-usdc') {
+          expect(url).not.toContain('arbitrum.drpc.org');
+          expect(url).not.toContain('1rpc.io/arb');
+        }
       }
     }
   });

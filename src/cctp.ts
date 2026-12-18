@@ -204,6 +204,7 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: true,
     defaultRpcUrls: [
       'https://mainnet.base.org',
+      'https://base.gateway.tenderly.co',
       'https://base.drpc.org',
       'https://1rpc.io/base',
     ],
@@ -220,8 +221,9 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://arb1.arbitrum.io/rpc',
-      'https://arbitrum.drpc.org',
-      'https://1rpc.io/arb',
+      'https://arbitrum.gateway.tenderly.co',
+      'https://arb-pokt.nodies.app',
+      'https://arbitrum-one.public.blastapi.io',
     ],
   },
   {
@@ -236,6 +238,7 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://mainnet.optimism.io',
+      'https://optimism.gateway.tenderly.co',
       'https://optimism.drpc.org',
       'https://1rpc.io/op',
     ],
@@ -267,7 +270,7 @@ export const DEPOSIT_RAILS: readonly DepositRailSpec[] = [
     isBase: false,
     defaultRpcUrls: [
       'https://eth.drpc.org',
-      'https://rpc.flashbots.net',
+      'https://mainnet.gateway.tenderly.co',
       'https://eth-pokt.nodies.app',
     ],
   },
