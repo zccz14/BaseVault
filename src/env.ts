@@ -109,6 +109,7 @@ export const DEFAULT_DEPOSIT_SWEEPER_INIT_CODE_HASH =
 
 const DEFAULT_BASE_RPC_URLS = [
   'https://mainnet.base.org',
+  'https://base.gateway.tenderly.co',
   'https://base.drpc.org',
   'https://1rpc.io/base',
 ];
