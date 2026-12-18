@@ -120,14 +120,18 @@ export type WithdrawalItem = {
   voucher: Record<string, unknown>;
 };
 
+export type CctpSpeed = 'standard' | 'fast';
+
 export type CctpQuote = {
   rail: string;
+  speed: CctpSpeed;
   amount_usdc_raw: number;
   protocol_fee_bps: number;
   protocol_fee_usdc_raw: number;
   forward_fee_usdc_raw: number;
   estimated_cctp_fee_usdc_raw: number;
   max_fee_usdc_raw: number;
+  min_finality_threshold: number;
   estimated_receive_usdc_raw: number;
   estimated_seconds: number;
 };
@@ -146,8 +150,10 @@ async function request<T>(path: string, init: RequestInit = {}, apiKey?: string)
 
 export const api = {
   reserve: () => request<ReserveResponse>('/api/v1/reserve'),
-  cctpQuote: (rail: string, amountUsdcRaw: number) =>
-    request<CctpQuote>(`/api/v1/cctp/quote?rail=${encodeURIComponent(rail)}&amount_usdc_raw=${amountUsdcRaw}`),
+  cctpQuote: (rail: string, amountUsdcRaw: number, speed: CctpSpeed = 'standard') =>
+    request<CctpQuote>(
+      `/api/v1/cctp/quote?rail=${encodeURIComponent(rail)}&amount_usdc_raw=${amountUsdcRaw}&speed=${encodeURIComponent(speed)}`,
+    ),
   getDeposit: (slotId: string, apiKey: string) =>
     request<DepositSlotView>(`/api/v1/deposits/${encodeURIComponent(slotId)}`, {}, apiKey),
   syncDeposit: (slotId: string, apiKey: string) =>
@@ -155,7 +161,14 @@ export const api = {
   listWithdrawals: (apiKey: string) =>
     request<{ withdrawals: WithdrawalItem[] }>('/api/v1/withdrawals?limit=50', {}, apiKey),
   createWithdrawal: (
-    payload: { id: string; rail: string; mode: 'relay' | 'self'; recipient: string; amount_usdc_raw: number },
+    payload: {
+      id: string;
+      rail: string;
+      mode: 'relay' | 'self';
+      speed?: CctpSpeed;
+      recipient: string;
+      amount_usdc_raw: number;
+    },
     apiKey: string,
   ) =>
     request<{ idempotent_replay: boolean; withdrawal: WithdrawalItem }>(

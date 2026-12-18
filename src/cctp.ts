@@ -29,6 +29,9 @@ export const CCTP_FORWARD_HOOK_DATA =
 export const CCTP_FAST_FINALITY_THRESHOLD = 1000;
 export const CCTP_STANDARD_FINALITY_THRESHOLD = 2000;
 
+export type CctpSpeed = 'standard' | 'fast';
+export const DEFAULT_CCTP_SPEED: CctpSpeed = 'standard';
+
 /** Minimum estimated net receive on destination chain after CCTP fees: $0.10 (100,000 raw USDC). */
 export const MIN_CCTP_RECEIVE_USDC_RAW = 100_000;
 
@@ -68,7 +71,7 @@ export const WITHDRAWAL_RAILS: readonly WithdrawalRailSpec[] = [
     usdcAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
     explorerUrl: 'https://arbiscan.io',
     isCctp: true,
-    estimatedSeconds: 20,
+    estimatedSeconds: 900,
   },
   {
     rail: 'op-usdc',
@@ -79,7 +82,7 @@ export const WITHDRAWAL_RAILS: readonly WithdrawalRailSpec[] = [
     usdcAddress: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85',
     explorerUrl: 'https://optimistic.etherscan.io',
     isCctp: true,
-    estimatedSeconds: 20,
+    estimatedSeconds: 900,
   },
   {
     rail: 'polygon-usdc',
@@ -90,7 +93,7 @@ export const WITHDRAWAL_RAILS: readonly WithdrawalRailSpec[] = [
     usdcAddress: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
     explorerUrl: 'https://polygonscan.com',
     isCctp: true,
-    estimatedSeconds: 20,
+    estimatedSeconds: 900,
   },
   {
     rail: 'eth-usdc',
@@ -101,7 +104,7 @@ export const WITHDRAWAL_RAILS: readonly WithdrawalRailSpec[] = [
     usdcAddress: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
     explorerUrl: 'https://etherscan.io',
     isCctp: true,
-    estimatedSeconds: 20,
+    estimatedSeconds: 900,
   },
   {
     rail: 'avax-usdc',
@@ -112,7 +115,7 @@ export const WITHDRAWAL_RAILS: readonly WithdrawalRailSpec[] = [
     usdcAddress: '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E',
     explorerUrl: 'https://snowtrace.io',
     isCctp: true,
-    estimatedSeconds: 20,
+    estimatedSeconds: 900,
   },
 ] as const;
 
@@ -300,6 +303,7 @@ export type IrisFeeEntry = {
 };
 
 export type CctpFeeBreakdown = {
+  speed: CctpSpeed;
   protocolFeeBps: number;
   protocolFeeUsdcRaw: number;
   forwardFeeMedUsdcRaw: number;
@@ -310,16 +314,29 @@ export type CctpFeeBreakdown = {
   estimatedSeconds: number;
 };
 
-export function computeCctpFeeBreakdown(entries: IrisFeeEntry[], burnUsdcRaw: bigint): CctpFeeBreakdown {
+export function computeCctpFeeBreakdown(
+  entries: IrisFeeEntry[],
+  burnUsdcRaw: bigint,
+  speed: CctpSpeed = DEFAULT_CCTP_SPEED,
+): CctpFeeBreakdown {
   if (burnUsdcRaw <= 0n) {
     throw new Error('CCTP burn amount must be greater than 0');
   }
-  const fast = entries.find(
-    (entry) => entry.finalityThreshold === CCTP_FAST_FINALITY_THRESHOLD && entry.forwardFee !== undefined,
-  );
-  const chosen = fast ?? entries.find((entry) => entry.forwardFee !== undefined);
+  const chosen =
+    speed === 'fast'
+      ? entries.find(
+          (entry) => entry.finalityThreshold === CCTP_FAST_FINALITY_THRESHOLD && entry.forwardFee !== undefined,
+        )
+      : entries.find(
+          (entry) => entry.finalityThreshold === CCTP_STANDARD_FINALITY_THRESHOLD && entry.forwardFee !== undefined,
+        ) ??
+        entries.find(
+          (entry) => entry.finalityThreshold >= CCTP_STANDARD_FINALITY_THRESHOLD && entry.forwardFee !== undefined,
+        );
   if (!chosen || !chosen.forwardFee) {
-    throw new Error('Circle Iris returned no Forwarding Service fee tier for this destination');
+    throw new Error(
+      `Circle Iris returned no ${speed === 'fast' ? 'Fast' : 'Standard'} Transfer Forwarding Service fee tier for this destination`,
+    );
   }
 
   const minFeeBps = Number(chosen.minimumFee);
@@ -345,6 +362,7 @@ export function computeCctpFeeBreakdown(entries: IrisFeeEntry[], burnUsdcRaw: bi
   const maxFeeRaw = (baseMaxFeeRaw * MAX_FEE_BUFFER_BPS + 9_999n) / 10_000n;
 
   return {
+    speed,
     protocolFeeBps: minFeeBps,
     protocolFeeUsdcRaw: Number(protocolFeeRaw),
     forwardFeeMedUsdcRaw: Number(forwardFeeMedRaw),
@@ -360,6 +378,7 @@ export async function fetchCctpFeeQuote(
   irisApiUrl: string,
   destDomain: number,
   burnUsdcRaw: bigint,
+  speed: CctpSpeed = DEFAULT_CCTP_SPEED,
   fetcher: typeof fetch = fetch,
 ): Promise<CctpFeeBreakdown> {
   const base = irisApiUrl.replace(/\/+$/, '');
@@ -372,7 +391,7 @@ export async function fetchCctpFeeQuote(
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('Circle Iris fee quote response was empty');
   }
-  return computeCctpFeeBreakdown(entries as IrisFeeEntry[], burnUsdcRaw);
+  return computeCctpFeeBreakdown(entries as IrisFeeEntry[], burnUsdcRaw, speed);
 }
 
 export type CctpForwardState = 'PENDING' | 'CONFIRMED' | 'FAILED';

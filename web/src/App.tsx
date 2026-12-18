@@ -12,7 +12,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { api, type CctpQuote, type DepositSlotView, type ReserveResponse, type WithdrawalItem } from './api';
+import { api, type CctpQuote, type CctpSpeed, type DepositSlotView, type ReserveResponse, type WithdrawalItem } from './api';
 
 type Tab = 'reserve' | 'deposits' | 'withdrawals' | 'quickstart';
 
@@ -77,6 +77,7 @@ export function App() {
   const [wId, setWId] = useState(() => `wd-${Date.now()}`);
   const [wRail, setWRail] = useState('base-usdc');
   const [wMode, setWMode] = useState<'relay' | 'self'>('relay');
+  const [wSpeed, setWSpeed] = useState<CctpSpeed>('standard');
   const [wRecipient, setWRecipient] = useState('');
   const [wAmountUsd, setWAmountUsd] = useState('1.00');
   const [wQuote, setWQuote] = useState<CctpQuote | null>(null);
@@ -165,7 +166,7 @@ export function App() {
     }
     let cancelled = false;
     api
-      .cctpQuote(wRail, raw)
+      .cctpQuote(wRail, raw, wSpeed)
       .then((q) => {
         if (!cancelled) setWQuote(q);
       })
@@ -175,7 +176,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [wRail, wAmountUsd, reserve?.cctp_enabled]);
+  }, [wRail, wAmountUsd, wSpeed, reserve?.cctp_enabled]);
 
   const handleCreateWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,7 +193,14 @@ export function App() {
     setWError(null);
     try {
       await api.createWithdrawal(
-        { id: wId.trim(), rail: wRail, mode: wMode, recipient: wRecipient.trim(), amount_usdc_raw: raw },
+        {
+          id: wId.trim(),
+          rail: wRail,
+          mode: wMode,
+          ...(wRail !== 'base-usdc' ? { speed: wSpeed } : {}),
+          recipient: wRecipient.trim(),
+          amount_usdc_raw: raw,
+        },
         apiKey,
       );
       setWId(`wd-${Date.now()}`);
@@ -660,6 +668,19 @@ export function App() {
                     <option value="self">self (EIP-712 escape voucher)</option>
                   </select>
                 </label>
+                {wRail !== 'base-usdc' && (
+                  <label className="text-xs">
+                    <span className="mb-1 block text-zinc-400">CCTP Speed</span>
+                    <select
+                      value={wSpeed}
+                      onChange={(e) => setWSpeed(e.target.value as CctpSpeed)}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs"
+                    >
+                      <option value="standard">standard (0 bps, ~15m)</option>
+                      <option value="fast">fast (~20s, bps fee)</option>
+                    </select>
+                  </label>
+                )}
                 <label className="text-xs">
                   <span className="mb-1 block text-zinc-400">Amount (USDC)</span>
                   <input
@@ -684,9 +705,10 @@ export function App() {
 
               {wQuote && (
                 <div className="mt-3 rounded-lg border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-200">
-                  Circle CCTP v2 Quote · Protocol fee: {wQuote.protocol_fee_bps} bps ({formatUsdc(wQuote.protocol_fee_usdc_raw)}) ·
+                  Circle CCTP v2 Quote ({wQuote.speed === 'fast' ? 'Fast' : 'Standard'}) · Protocol fee: {wQuote.protocol_fee_bps} bps ({formatUsdc(wQuote.protocol_fee_usdc_raw)}) ·
                   Forwarding fee: {formatUsdc(wQuote.forward_fee_usdc_raw)} ·
-                  Estimated receive: <strong>{formatUsdc(wQuote.estimated_receive_usdc_raw)}</strong> (~{wQuote.estimated_seconds}s)
+                  Estimated receive: <strong>{formatUsdc(wQuote.estimated_receive_usdc_raw)}</strong> (
+                  {wQuote.estimated_seconds >= 60 ? `~${Math.round(wQuote.estimated_seconds / 60)}m` : `~${wQuote.estimated_seconds}s`})
                 </div>
               )}
 
