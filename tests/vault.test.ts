@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Env } from '../src/env';
 import app from '../src/index';
+import { processWithdrawal } from '../src/relayer';
+import { createWithdrawal, quoteCctpWithdrawal } from '../src/vault';
 import {
   EvmRpcClient,
   computeCreate2Address,
@@ -702,6 +704,183 @@ describe('BaseVault end-to-end (Stateless Worker + SQLite D1 + Anvil, zero DO)',
       expect(finalJson.onchain.vault_usdc_raw).toBe('1000000');
       expect(finalJson.onchain.cold_usdc_raw).toBe('6000000');
       expect(finalJson.onchain.delta_vs_expected_raw).toBe('0');
+    },
+  );
+
+  it(
+    'executes 0-fee self-relayed Standard CCTP withdrawal (maxFee=0, hookData=0x) with exact destination mint via Relayer',
+    { timeout: 30_000 },
+    async () => {
+      const db = new DatabaseSync(':memory:');
+      migrate(db);
+
+      const env = buildEnv(db, {
+        DEPOSIT_ENABLED_RAILS: 'base-usdc,arb-usdc',
+        ARB_RPC_URL: 'https://mock-arb-rpc.test',
+      });
+
+      // Fund vault with 25 USDC on Anvil
+      execFileSync(
+        'cast',
+        ['send', mockUsdc, 'mint(address,uint256)', vaultAddress, '25000000', '--rpc-url', rpcUrl, '--private-key', SIGNER_KEY],
+        { stdio: 'pipe' },
+      );
+
+      // 1. Default quote for enabled relayer rail (arb-usdc) returns 0-fee self-relayed exact receive (zero Iris calls).
+      const quoteRes = await app.request(
+        'http://localhost/api/v1/cctp/quote?rail=arb-usdc&amount_usdc_raw=10000000',
+        {},
+        env,
+      );
+      expect(quoteRes.status).toBe(200);
+      expect(await quoteRes.json()).toEqual({
+        rail: 'arb-usdc',
+        speed: 'standard',
+        delivery: 'relayer',
+        destination_domain: 3,
+        amount_usdc_raw: 10_000_000,
+        protocol_fee_bps: 0,
+        protocol_fee_usdc_raw: 0,
+        forward_fee_usdc_raw: 0,
+        estimated_cctp_fee_usdc_raw: 0,
+        max_fee_usdc_raw: 0,
+        min_finality_threshold: 2000,
+        estimated_receive_usdc_raw: 10_000_000,
+        min_receive_usdc_raw: 10_000_000,
+        estimated_seconds: 900,
+      });
+
+      // 2. Explicit speed=fast or non-relayer rail (eth-usdc) still routes through Circle Forwarding Service.
+      const mockIrisFees: typeof fetch = async () =>
+        new Response(
+          JSON.stringify([
+            { finalityThreshold: 1000, minimumFee: 1.3, forwardFee: { low: 50_000, med: 60_000, high: 70_000 } },
+            { finalityThreshold: 2000, minimumFee: 0, forwardFee: { low: 50_000, med: 60_000, high: 70_000 } },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      const fastQuote = await quoteCctpWithdrawal(
+        env,
+        { rail: 'arb-usdc', amount_usdc_raw: 10_000_000, speed: 'fast' },
+        { fetcher: mockIrisFees },
+      );
+      expect(fastQuote.delivery).toBe('forwarding');
+      expect(fastQuote.speed).toBe('fast');
+      expect(fastQuote.protocol_fee_bps).toBe(1.3);
+      expect(fastQuote.min_finality_threshold).toBe(1000);
+
+      const ethStandardQuote = await quoteCctpWithdrawal(
+        env,
+        { rail: 'eth-usdc', amount_usdc_raw: 10_000_000 },
+        { fetcher: mockIrisFees },
+      );
+      expect(ethStandardQuote.delivery).toBe('forwarding');
+      expect(ethStandardQuote.speed).toBe('standard');
+      expect(ethStandardQuote.protocol_fee_bps).toBe(0);
+      expect(ethStandardQuote.min_finality_threshold).toBe(2000);
+
+      // 3. Create self-relayed arb-usdc withdrawal: voucher commits maxFee=0, minFinality=2000, hookData=0x.
+      const recipient = '0x1111111111111111111111111111111111111111';
+      const created = await createWithdrawal(env, {
+        id: 'wd-cctp-self-relayed-1',
+        rail: 'arb-usdc',
+        mode: 'relay',
+        recipient,
+        amount_usdc_raw: 10_000_000,
+      });
+      expect(created.idempotent_replay).toBe(false);
+      expect(created.withdrawal.cctp_max_fee_raw).toBe(0);
+      expect(created.withdrawal.cctp_min_finality).toBe(2000);
+      expect(created.withdrawal.cctp_hook_data).toBe('0x');
+
+      // 4. Advance step 1: Base burn via real Anvil BaseVaultCctpRouter.withdrawViaCctp + Iris pending attestation.
+      let irisReady = false;
+      const destTxHash = '0x' + 'ab'.repeat(32);
+      const sentDestCalls: string[] = [];
+
+      const mockIrisAttestation: typeof fetch = async (input) => {
+        const url = String(input);
+        expect(url).toContain('/v2/messages/6?transactionHash=');
+        if (!irisReady) {
+          return new Response(JSON.stringify({ messages: [{ status: 'pending_confirmations' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {
+                status: 'complete',
+                message: '0x12345678',
+                attestation: '0xdeadbeef',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      };
+
+      const destRpcStub = {
+        estimateGas: async () => 140_000n,
+        getFeeParams: async () => ({ maxFeePerGas: 100_000_000n, maxPriorityFeePerGas: 5_000_000n }),
+        getTransactionCount: async () => 7n,
+        sendRawTransaction: async (rawTx: string) => {
+          sentDestCalls.push(rawTx);
+          return destTxHash;
+        },
+        getTransactionReceipt: async (hash: string) =>
+          hash === destTxHash ? { status: '0x1', blockNumber: '0x10', transactionHash: destTxHash } : null,
+      } as unknown as EvmRpcClient;
+
+      const rpcFactory = (url: string | string[]): EvmRpcClient => {
+        const urls = Array.isArray(url) ? url : [url];
+        if (urls.includes('https://mock-arb-rpc.test')) return destRpcStub;
+        return new EvmRpcClient(urls);
+      };
+
+      const step1 = await processWithdrawal(env, 'wd-cctp-self-relayed-1', {
+        rpcFactory,
+        fetcher: mockIrisAttestation,
+      });
+      expect(step1.status).toBe('submitted');
+      expect(step1.tx_hash).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(sentDestCalls.length).toBe(0);
+
+      // Verify on-chain MockTokenMessengerV2 received depositForBurn with maxFee=0, minFinality=2000, empty hookData!
+      const lastMaxFee = execFileSync('cast', ['call', cctpMessenger, 'lastMaxFee()(uint256)', '--rpc-url', rpcUrl], {
+        encoding: 'utf8',
+      }).trim();
+      const lastFinality = execFileSync(
+        'cast',
+        ['call', cctpMessenger, 'lastMinFinalityThreshold()(uint32)', '--rpc-url', rpcUrl],
+        { encoding: 'utf8' },
+      ).trim();
+      expect(lastMaxFee).toBe('0');
+      expect(lastFinality).toBe('2000');
+
+      // 5. Advance step 2: Iris attestation becomes complete -> Relayer broadcasts receiveMessage on Arbitrum -> confirmed!
+      irisReady = true;
+      const step2 = await processWithdrawal(env, 'wd-cctp-self-relayed-1', {
+        rpcFactory,
+        fetcher: mockIrisAttestation,
+      });
+      expect(step2.status).toBe('confirmed');
+      expect(step2.last_error).toBeNull();
+      expect(sentDestCalls.length).toBe(1);
+
+      const finalRow = db
+        .prepare('SELECT status, cctp_dest_tx_hash, cctp_forward_state FROM withdrawals WHERE id = ?')
+        .get('wd-cctp-self-relayed-1') as {
+        status: string;
+        cctp_dest_tx_hash: string | null;
+        cctp_forward_state: string | null;
+      };
+      expect(finalRow).toEqual({
+        status: 'confirmed',
+        cctp_dest_tx_hash: destTxHash,
+        cctp_forward_state: 'CONFIRMED',
+      });
     },
   );
 });

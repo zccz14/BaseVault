@@ -705,10 +705,20 @@ export function App() {
 
               {wQuote && (
                 <div className="mt-3 rounded-lg border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-200">
-                  Circle CCTP v2 Quote ({wQuote.speed === 'fast' ? 'Fast' : 'Standard'}) · Protocol fee: {wQuote.protocol_fee_bps} bps ({formatUsdc(wQuote.protocol_fee_usdc_raw)}) ·
-                  Forwarding fee: {formatUsdc(wQuote.forward_fee_usdc_raw)} ·
-                  Estimated receive: <strong>{formatUsdc(wQuote.estimated_receive_usdc_raw)}</strong> (
-                  {wQuote.estimated_seconds >= 60 ? `~${Math.round(wQuote.estimated_seconds / 60)}m` : `~${wQuote.estimated_seconds}s`})
+                  {wQuote.delivery === 'relayer' ? (
+                    <>
+                      Circle CCTP v2 Quote (Standard · Self-Relayed) · Fee: <strong>$0.00</strong> (0 bps, exact receive) ·
+                      Guaranteed receive: <strong>{formatUsdc(wQuote.estimated_receive_usdc_raw)}</strong> (
+                      {wQuote.estimated_seconds >= 60 ? `~${Math.round(wQuote.estimated_seconds / 60)}m` : `~${wQuote.estimated_seconds}s`})
+                    </>
+                  ) : (
+                    <>
+                      Circle CCTP v2 Quote ({wQuote.speed === 'fast' ? 'Fast' : 'Standard'}) · Protocol fee: {wQuote.protocol_fee_bps} bps ({formatUsdc(wQuote.protocol_fee_usdc_raw)}) ·
+                      Forwarding fee: {formatUsdc(wQuote.forward_fee_usdc_raw)} ·
+                      Estimated receive: <strong>{formatUsdc(wQuote.estimated_receive_usdc_raw)}</strong> (
+                      {wQuote.estimated_seconds >= 60 ? `~${Math.round(wQuote.estimated_seconds / 60)}m` : `~${wQuote.estimated_seconds}s`})
+                    </>
+                  )}
                 </div>
               )}
 
